@@ -22,7 +22,8 @@ default = []
 # Enables runtime CPU feature detection (`SimdBackend::detect()`) via `fearless_simd/std`.
 std = ["fearless_simd/std"]
 # Compact 16,388 B single quarter-wave twiddle ROM for Flash-constrained FPU MCUs,
-# replacing the default 65,504 B contiguous per-stage twiddle tables.
+# replacing the default 163,616 B ROM (65,504 B per-stage W1 tables + 98,112 B packed
+# Radix-4 TW_R4_PKT).
 compact-fft-rom = []
 # Opt-in scalar `microfft 0.6.0` fallback backend (`MicroFft`). Off by default.
 microfft-fallback = ["dep:microfft"]
