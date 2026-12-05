@@ -9,6 +9,10 @@
 //!   (`+12..21%` at `N = 512..2048`); re-measure on full-width AVX2 (Zen 2+, Haswell+) before
 //!   dispatching it.
 //!
+//! Forced inlining is `#[cfg_attr(not(debug_assertions), inline(always))]`: at `opt-level = 0`
+//! `inline(always)` flattens every stage into one frame without stack-slot reuse, which
+//! overflowed the 2 MiB test-thread stack. Release codegen is unchanged.
+//!
 //! ## Zero-Extra-RAM Two-Half Representation
 //! Every `M`-point complex buffer (`2 * M` floats = `M / W` packets) is passed as `(lo, hi)` of
 //! length `M` floats each (complex `0..M/2` and `M/2..M` for every `W`). Both `scratch[..2*M]`
@@ -114,13 +118,13 @@ macro_rules! r4_bfly {
 type Pkt<const W: usize> = [[f32; W]; 2];
 
 /// Views `x` as consecutive groups of `R` rows of `W` floats (bounds-check-free iteration).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn rows<const W: usize, const R: usize>(x: &[f32]) -> &[[[f32; W]; R]] {
     x.as_chunks::<W>().0.as_chunks::<R>().0
 }
 
 /// Mutable [`rows`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn rows_mut<const W: usize, const R: usize>(x: &mut [f32]) -> &mut [[[f32; W]; R]] {
     x.as_chunks_mut::<W>().0.as_chunks_mut::<R>().0
 }
@@ -128,7 +132,7 @@ fn rows_mut<const W: usize, const R: usize>(x: &mut [f32]) -> &mut [[[f32; W]; R
 /// Width-specific primitives of the AoSoA-`W` kernel (`f32x4` for `W = 4`, `f32x8` for `W = 8`).
 ///
 /// Kernel rule: never pass SIMD values through `[T; N]::map` / `core::array::from_fn`. They are
-/// `#[inline]`, not `#[inline(always)]`, so LLVM may outline them *without* the caller's
+/// `#[inline]`, not `#[cfg_attr(not(debug_assertions), inline(always))]`, so LLVM may outline them *without* the caller's
 /// `#[target_feature]` (seen on `x86_64-pc-windows-msvc`, LLVM 23: one `try_map` call + 8
 /// `split_f32x8` kernel calls per `s == 4` butterfly, +57..+91% on Zen 1).
 trait AosoaVec<S: Simd, const W: usize>: SimdFloat<S, Element = f32> {
@@ -157,19 +161,19 @@ trait AosoaVec<S: Simd, const W: usize>: SimdFloat<S, Element = f32> {
     /// `[a[W-1], b[0], .., b[W-2]]` (NEON `ext #12`).
     fn slide_prev(self, b: Self) -> Self;
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn ld_pkt(simd: S, p: &Pkt<W>) -> (Self, Self) {
         (Self::from_slice(simd, &p[0]), Self::from_slice(simd, &p[1]))
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn st_pkt(self, im: Self, p: &mut Pkt<W>) {
         self.store_slice(&mut p[0]);
         im.store_slice(&mut p[1]);
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn transpose_4x4<S: Simd>(v: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
     let a0 = v[0].zip_low(v[2]);
     let a1 = v[0].zip_high(v[2]);
@@ -184,20 +188,20 @@ fn transpose_4x4<S: Simd>(v: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
 }
 
 /// Stores two 128-bit halves into one 8-float row (`vmovups xmm` + `vextractf128 m128`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn st2<S: Simd>(row: &mut [f32; 8], a: f32x4<S>, b: f32x4<S>) {
     a.store_slice(&mut row[..4]);
     b.store_slice(&mut row[4..]);
 }
 
 /// Loads 4 interleaved complex samples as `(re, im)`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn ld_deinterleave<S: Simd>(simd: S, c: &[f32; 8]) -> (f32x4<S>, f32x4<S>) {
     f32x4::from_slice(simd, &c[..4]).deinterleave(f32x4::from_slice(simd, &c[4..]))
 }
 
 /// Loads lanes `4h..4h+4` of an AoSoA-`W` packet as `(re, im)`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn ld_pkt4<S: Simd, const W: usize>(simd: S, p: &Pkt<W>, h: usize) -> (f32x4<S>, f32x4<S>) {
     (
         f32x4::from_slice(simd, &p[0][4 * h..4 * h + 4]),
@@ -208,7 +212,7 @@ fn ld_pkt4<S: Simd, const W: usize>(simd: S, p: &Pkt<W>, h: usize) -> (f32x4<S>,
 /// Stores the outputs of a 4-lane pass-0 butterfly (`j = j0..j0+4`, indices `4j + r`) as
 /// AoSoA-`W` packets: `W = 4` -> 4x `[tr_j | ti_j]`; `W = 8` -> 2x `[tr_j, tr_j+1 | ti_j, ti_j+1]`.
 /// Straight-line stores: an array `into_iter()` here is not unrolled on x86 (stack round-trip).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn st_4pkts<S: Simd, const W: usize>(r: [f32x4<S>; 4], i: [f32x4<S>; 4], dst: &mut [[f32; 4]; 8]) {
     let [t0, t1, t2, t3] = transpose_4x4(r);
     let [u0, u1, u2, u3] = transpose_4x4(i);
@@ -230,7 +234,7 @@ fn st_4pkts<S: Simd, const W: usize>(r: [f32x4<S>; 4], i: [f32x4<S>; 4], dst: &m
 
 /// Stores the outputs of a 4-lane Radix-8 pass-0 butterfly (indices `8j + r`) as AoSoA-`W`
 /// packets: `W = 4` -> per `j` `[r0..3 | i0..3]`, `[r4..7 | i4..7]`; `W = 8` -> `[r0..7 | i0..7]`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn st_8pkts<S: Simd, const W: usize>(r: [f32x4<S>; 8], i: [f32x4<S>; 8], dst: &mut [[f32; 4]; 16]) {
     let [r0, r1, r2, r3, r4, r5, r6, r7] = r;
     let [i0, i1, i2, i3, i4, i5, i6, i7] = i;
@@ -289,7 +293,7 @@ impl<S: Simd> AosoaVec<S, 4> for f32x4<S> {
     #[cfg(feature = "compact-fft-rom")]
     type Tw = ();
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn tw_pkts(stage_s: usize) -> &'static [Self::Tw] {
         #[cfg(not(feature = "compact-fft-rom"))]
         return tw_r4_pkts(stage_s);
@@ -301,7 +305,7 @@ impl<S: Simd> AosoaVec<S, 4> for f32x4<S> {
     }
 
     #[cfg(not(feature = "compact-fft-rom"))]
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn ld_tw(simd: S, tw: &[f32; 24]) -> [Self; 6] {
         [
             f32x4::from_slice(simd, &tw[0..4]),
@@ -314,23 +318,23 @@ impl<S: Simd> AosoaVec<S, 4> for f32x4<S> {
     }
 
     #[cfg(feature = "compact-fft-rom")]
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn ld_w1(simd: S, stage_s: usize, k: usize) -> (Self, Self) {
         load_w1_f32x4(simd, stage_s, k)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn st_interleave(re: Self, im: Self, dst: &mut [[f32; 4]; 2]) {
         let (l, h) = re.interleave(im);
         l.st_pkt(h, dst);
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn slide_next(self, b: Self) -> Self {
         self.slide::<1>(b)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn slide_prev(self, b: Self) -> Self {
         self.slide::<3>(b)
     }
@@ -342,7 +346,7 @@ impl<S: Simd> AosoaVec<S, 8> for f32x8<S> {
     #[cfg(feature = "compact-fft-rom")]
     type Tw = ();
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn tw_pkts(stage_s: usize) -> &'static [Self::Tw] {
         #[cfg(not(feature = "compact-fft-rom"))]
         return tw_r4_pkts(stage_s).as_chunks::<2>().0;
@@ -357,7 +361,7 @@ impl<S: Simd> AosoaVec<S, 8> for f32x8<S> {
     // `TW_R4_PKT_8` (+97,920 B) would allow `vfmadd231ps ymm, ymm, [mem]` folding if Zen
     // profiling shows the load ports saturated.
     #[cfg(not(feature = "compact-fft-rom"))]
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn ld_tw(simd: S, tw: &[[f32; 24]; 2]) -> [Self; 6] {
         let [a, b] = tw;
         let v = |o: usize| {
@@ -367,13 +371,13 @@ impl<S: Simd> AosoaVec<S, 8> for f32x8<S> {
     }
 
     #[cfg(feature = "compact-fft-rom")]
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn ld_w1(simd: S, stage_s: usize, k: usize) -> (Self, Self) {
         load_w1_f32x8(simd, stage_s, k)
     }
 
     /// 128-bit `interleave` on split halves (avoids `interleave_f32x8`'s 2x `vperm2f128`).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn st_interleave(re: Self, im: Self, dst: &mut [[f32; 8]; 2]) {
         let (rl, rh) = re.split();
         let (il, ih) = im.split();
@@ -383,19 +387,19 @@ impl<S: Simd> AosoaVec<S, 8> for f32x8<S> {
         st2(&mut dst[1], c, d);
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn slide_next(self, b: Self) -> Self {
         self.slide::<1>(b)
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn slide_prev(self, b: Self) -> Self {
         self.slide::<7>(b)
     }
 }
 
 /// Hoisted twiddles of the `s == 4` stage (`k = 0..4`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn tw_s4<S: Simd>(simd: S) -> [f32x4<S>; 6] {
     let (c1, s1) = load_w1_f32x4(simd, 4, 0);
     let sq = FRAC_1_SQRT_2_F32;
@@ -406,7 +410,7 @@ fn tw_s4<S: Simd>(simd: S) -> [f32x4<S>; 6] {
 }
 
 /// Hoisted twiddles of the `s == 8` stage as 4-lane halves (`k = 0..4`, `k = 4..8`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn tw_s8<S: Simd>(simd: S) -> [[f32x4<S>; 6]; 2] {
     #[cfg(not(feature = "compact-fft-rom"))]
     {
@@ -435,7 +439,7 @@ fn tw_s8<S: Simd>(simd: S) -> [[f32x4<S>; 6]; 2] {
 ///
 /// Pass 0 always runs on 4-lane vectors: AVX2 `W = 8` would need `vinsertf128`/`vextractf128`
 /// around every load/store and spills 16 YMM (Zen 1 splits 256-bit ops into 2x 128-bit anyway).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn pass0_r4_time_half<S: Simd, const W: usize>(
     simd: S,
     t0: &[f32],
@@ -474,7 +478,7 @@ fn pass0_r4_time_half<S: Simd, const W: usize>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stockham_r4_pass0_time_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     time_in: &[f32],
@@ -496,7 +500,7 @@ fn stockham_r4_pass0_time_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     pass0_r4_time_half::<S, W>(simd, t0_b, t1_b, t2_b, t3_b, &mut dst_hi[..m]);
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn ch8(t: &[f32]) -> &[[f32; 8]] {
     t.as_chunks::<8>().0
 }
@@ -504,7 +508,7 @@ fn ch8(t: &[f32]) -> &[[f32; 8]] {
 /// Pass 0 forward Stockham Radix-8 from interleaved time samples into AoSoA-`W` packets
 /// (4-lane, see [`pass0_r4_time_half`]).
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn pass0_r8_time_half<S: Simd, const W: usize>(
     simd: S,
     t0: &[f32],
@@ -600,7 +604,7 @@ fn pass0_r8_time_half<S: Simd, const W: usize>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stockham_r8_pass0_time_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     time_in: &[f32],
@@ -662,7 +666,7 @@ fn stockham_r8_pass0_time_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
 }
 
 /// Pass 0 inverse Stockham Radix-4 on AoSoA-`W` `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn pass0_r4_aosoa_inv_half<S: Simd, const W: usize>(
     simd: S,
     q0: &[f32],
@@ -704,7 +708,7 @@ fn pass0_r4_aosoa_inv_half<S: Simd, const W: usize>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stockham_r4_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     src_lo: &[f32],
@@ -728,7 +732,7 @@ fn stockham_r4_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: usize>(
 
 /// Pass 0 inverse Stockham Radix-8 on AoSoA-`W` `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
     simd: S,
     s0: &[f32],
@@ -834,7 +838,7 @@ fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stockham_r8_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     src_lo: &[f32],
@@ -898,7 +902,7 @@ fn stockham_r8_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: usize>(
 /// Register-hoisted Stockham Radix-4 stage with one packet per block (`s == W`: AoSoA-4 `s == 4`,
 /// AoSoA-8 `s == 8`): 4 input streams + 1 contiguous 4-packet output stream.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_hoist1_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
@@ -934,7 +938,7 @@ fn stage_hoist1_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
 }
 
 /// Register-hoisted AoSoA-4 Stockham Radix-4 stage for `s == 8` (2 sequential passes: lo then hi).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_s8_half_aosoa4<S: Simd, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
@@ -1031,7 +1035,7 @@ fn stage_s8_half_aosoa4<S: Simd, const INVERSE: bool>(
 /// AoSoA-8 Stockham Radix-4 stage for `s == 4` (half-packet blocks): lanes `0..4` are block `2p`
 /// and lanes `4..8` block `2p + 1` (`k = 0..4` each), so one 256-bit butterfly covers 2 blocks
 /// with duplicated twiddles; outputs are stored as 128-bit halves (0 `vperm2f128`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_s4_half_aosoa8<S: Simd, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
@@ -1075,7 +1079,7 @@ fn stage_s4_half_aosoa8<S: Simd, const INVERSE: bool>(
 /// **0 `fneg`**, **0 bounds checks**, and **0 stack spills** (`KB = 1`).
 #[cfg(not(feature = "compact-fft-rom"))]
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_full_packed_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
@@ -1126,7 +1130,7 @@ fn stage_full_packed_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
 /// Compact-ROM fallback: processes one half (`0..h` or `h..s`) computing `W^3` on the fly.
 #[cfg(feature = "compact-fft-rom")]
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_half_compact_aosoa<
     S: Simd,
     V: AosoaVec<S, W>,
@@ -1191,7 +1195,7 @@ fn stage_half_compact_aosoa<
 
 /// One full block `k = 0..s` (`TW_R4_PKT`, or two compact-ROM halves).
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_block_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
@@ -1245,7 +1249,7 @@ fn stage_block_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: 
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_blocks_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
@@ -1272,7 +1276,7 @@ fn stage_blocks_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
 }
 
 /// General AoSoA-`W` Stockham Radix-4 stage (`s >= 4`) on `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stockham_r4_stage_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
     simd: S,
     src_lo: &[f32],
@@ -1369,7 +1373,7 @@ fn stockham_r4_stage_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
 /// Final inverse Stockham Radix-4 stage from AoSoA-`W` `(src_lo, src_hi)` -> interleaved
 /// `time_out`.
 #[cfg(not(feature = "compact-fft-rom"))]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     src_lo: &[f32],
@@ -1419,7 +1423,7 @@ fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>, const W: u
 
 #[cfg(feature = "compact-fft-rom")]
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn final_inv_half_compact_aosoa<
     S: Simd,
     V: AosoaVec<S, W>,
@@ -1481,7 +1485,7 @@ fn final_inv_half_compact_aosoa<
 }
 
 #[cfg(feature = "compact-fft-rom")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     src_lo: &[f32],
@@ -1534,7 +1538,7 @@ fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>, const W: u
 }
 
 /// R2C untangling directly from AoSoA-`W` `(z_lo, z_hi)` into split-complex `(spec_re, spec_im)`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     z_lo: &[f32],
@@ -1651,7 +1655,7 @@ fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
 ///
 /// Vectorizes the 1-lane carry shift with native `slide` (`ext #12` on NEON) + `stp q`,
 /// eliminating scalar lane extraction inside the inner loop.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     spec_re: &[f32],
@@ -1770,7 +1774,7 @@ fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
 }
 
 /// Complete AoSoA-`W` forward real FFT (`time_in[..2*m]` -> split-complex `spec_re`, `spec_im`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn rfft_forward_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     time_in: &[f32],
@@ -1815,7 +1819,7 @@ fn rfft_forward_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
 
 /// Complete AoSoA-`W` normalized inverse real FFT (split-complex `spec_re`, `spec_im` ->
 /// `time_out`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn rfft_inverse_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     spec_re: &[f32],
@@ -1863,7 +1867,7 @@ fn rfft_inverse_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
 }
 
 /// AoSoA-4 forward real FFT (`f32x4`, `S::f32s::LEN == 4`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_forward_aosoa4<S: Simd>(
     simd: S,
     time_in: &[f32],
@@ -1876,7 +1880,7 @@ pub(crate) fn rfft_forward_aosoa4<S: Simd>(
 }
 
 /// AoSoA-4 normalized inverse real FFT (`f32x4`, `S::f32s::LEN == 4`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_inverse_aosoa4<S: Simd>(
     simd: S,
     spec_re: &[f32],
@@ -1890,7 +1894,7 @@ pub(crate) fn rfft_inverse_aosoa4<S: Simd>(
 
 /// AoSoA-8 forward real FFT (`f32x8`); test-only until it wins on hardware (see module docs).
 #[cfg(test)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_forward_aosoa8<S: Simd>(
     simd: S,
     time_in: &[f32],
@@ -1910,7 +1914,7 @@ pub(crate) fn rfft_forward_aosoa8<S: Simd>(
 
 /// AoSoA-8 normalized inverse real FFT (`f32x8`); test-only (see `rfft_forward_aosoa8`).
 #[cfg(test)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_inverse_aosoa8<S: Simd>(
     simd: S,
     spec_re: &[f32],
