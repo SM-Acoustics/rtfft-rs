@@ -77,6 +77,31 @@ Notes:
 - AVX2 dispatches the 128-bit AoSoA-4 kernel. With 256-bit AoSoA-8, Zen 1's split 128-bit datapaths gave +8..+21% at `N = 256..4096`, even with contiguous 8-lane twiddles.
 - The ARM64 `cpu7` (`taskset 80`) A/B of `0103c70` vs `161a88f` (11 interleaved rounds) shows no regression: -0.1..-3.2% at every `N`.
 
+### PR #5 (`perf/x86-pass0-r8-spills`, issue #3): R8 pass-0 spills on Zen 1 (fwd + inv `ns/call`)
+
+`pass0_r8_*_half` now finish the even DFT-4 before loading the odd inputs, and `st_8pkts` stores
+`r0..3 | i0..3` before transposing `r4..7 | i4..7`. Windows `.s` of the AVX2 R8 pass-0 loop:
+`155 -> 149` instructions, spills `8+8 -> 5+5` (forward) and `6+6 -> 5+5` (inverse). Zero spills is
+not reachable with 16 `xmm`: 16 vectors are live when the last input arrives.
+`ab_multi.py run --rounds 9 390bc4e m55 v3` (`v3` = this PR), 2 runs; cells are the **minimum over all 18 rounds**
+(`m55` = `main` `55b1fca`). A third run (`m55` vs `v3`, 15 rounds) gave AVX2 `N = 1024` `-2.3%` and
+SSE4.2 `N = 4096` `-3.3%` (one 9-round run had shown a one-sided `+15%` outlier there).
+
+| N | AVX2 `390bc4e` | AVX2 `55b1fca` | AVX2 PR #5 | vs `390bc4e` | vs `55b1fca` | SSE4.2 `390bc4e` | SSE4.2 `55b1fca` | SSE4.2 PR #5 | vs `390bc4e` | vs `55b1fca` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 181.2 | 178.1 | 175.0 | -3.4% | -1.7% | 206.2 | 196.9 | 200.0 | -3.0% | +1.6% |
+| 128 | 340.6 | 328.1 | 306.2 | -10.1% | -6.7% | 400.0 | 362.5 | 359.4 | -10.2% | -0.9% |
+| 256 | 553.1 | 559.4 | 562.5 | +1.7% | +0.6% | 662.5 | 637.5 | 621.9 | -6.1% | -2.4% |
+| 512 | 1031.2 | 1043.8 | 1006.2 | -2.4% | -3.6% | 1262.5 | 1225.0 | 1200.0 | -5.0% | -2.0% |
+| 1024 | 2100.0 | 2175.0 | 2137.5 | **+1.8%** | -1.7% | 2462.5 | 2462.5 | 2387.5 | -3.0% | -3.0% |
+| 2048 | 4250.0 | 4162.5 | 4150.0 | -2.4% | -0.3% | 5037.5 | 4962.5 | 4937.5 | -2.0% | -0.5% |
+| 4096 | 10100.0 | 9750.0 | 9550.0 | -5.4% | -2.1% | 11300.0 | 10550.0 | 10300.0 | -8.8% | -2.4% |
+| 8192 | 28200.0 | 20300.0 | 20350.0 | -27.8% | +0.2% | 34550.0 | 23200.0 | 23150.0 | -33.0% | -0.2% |
+| 16384 | 69050.0 | 45300.0 | 44500.0 | -35.6% | -1.8% | 76500.0 | 49350.0 | 47700.0 | -37.6% | -3.3% |
+
+`+1.6%` (SSE4.2 64) and `+0.6%` (AVX2 256) are one timer quantum (`3.1 ns`). Cortex-A78
+(`taskset 80`, 11 interleaved rounds, `55b1fca` vs PR #5): min-vs-min `-0.2..+0.1%` at every `N`.
+
 ---
 
 ## 2. ARM64 — Moto G53 5G (`SM4350`, `cpu7` @ 2.21 GHz, NEON)
