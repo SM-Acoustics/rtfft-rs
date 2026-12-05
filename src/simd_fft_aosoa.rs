@@ -3,8 +3,11 @@
 
 //! AoSoA-`W` (`[re(W), im(W)]` packets of `2 * W` floats) Stockham Radix-4 / Radix-8 real FFT
 //! kernel, generic over the packet width:
-//! - `W = 4` (`f32x4`, 32 B packets): AArch64 NEON, x86 SSE4.2, WASM128.
-//! - `W = 8` (`f32x8`, 64 B packets): x86-64 AVX2+FMA (`KB = 1`, one packet butterfly live).
+//! - `W = 4` (`f32x4`, 32 B packets): AArch64 NEON, x86 SSE4.2, x86-64 AVX2+FMA, WASM128.
+//! - `W = 8` (`f32x8`, 64 B packets): oracle-tested but **not dispatched**. On Zen 1 (128-bit FP
+//!   datapaths) AoSoA-8 lost to AoSoA-4 + FMA at every `N`, even with contiguous 8-lane twiddles
+//!   (`+12..21%` at `N = 512..2048`); re-measure on full-width AVX2 (Zen 2+, Haswell+) before
+//!   dispatching it.
 //!
 //! ## Zero-Extra-RAM Two-Half Representation
 //! Every `M`-point complex buffer (`2 * M` floats = `M / W` packets) is passed as `(lo, hi)` of
@@ -1885,7 +1888,8 @@ pub(crate) fn rfft_inverse_aosoa4<S: Simd>(
     rfft_inverse_aosoa::<S, f32x4<S>, 4>(simd, spec_re, spec_im, time_out, scratch, m);
 }
 
-/// AoSoA-8 forward real FFT (`f32x8`, `S::f32s::LEN == 8`, AVX2+FMA).
+/// AoSoA-8 forward real FFT (`f32x8`); test-only until it wins on hardware (see module docs).
+#[cfg(test)]
 #[inline(always)]
 pub(crate) fn rfft_forward_aosoa8<S: Simd>(
     simd: S,
@@ -1904,7 +1908,8 @@ pub(crate) fn rfft_forward_aosoa8<S: Simd>(
     }
 }
 
-/// AoSoA-8 normalized inverse real FFT (`f32x8`, `S::f32s::LEN == 8`, AVX2+FMA).
+/// AoSoA-8 normalized inverse real FFT (`f32x8`); test-only (see `rfft_forward_aosoa8`).
+#[cfg(test)]
 #[inline(always)]
 pub(crate) fn rfft_inverse_aosoa8<S: Simd>(
     simd: S,

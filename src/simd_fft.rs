@@ -11,8 +11,8 @@
 //! - Uses caller-provided external scratch (`N` floats = `re[0..M]` + `im[0..M]`),
 //!   avoiding large stack allocations on microcontrollers.
 //! - Uses precomputed `f64`-derived IEEE 754 RNE twiddle ROM (`163,616 B` by default:
-//!   `65,504 B` contiguous per-stage tables + `98,112 B` packed Radix-4 `TW_R4_PKT` shared by
-//!   AoSoA-4/AoSoA-8; or `16,388 B` single quarter-wave table under `--features compact-fft-rom`).
+//!   `65,504 B` contiguous per-stage tables + `98,112 B` packed Radix-4 `TW_R4_PKT` used by
+//!   AoSoA-4; or `16,388 B` single quarter-wave table under `--features compact-fft-rom`).
 //! - All butterfly stages, R2C/C2R boundary untangling, and output interleaving use
 //!   safe `fearless_simd 1.3.0` vector operations (`#![forbid(unsafe_code)]`), with
 //!   clean scalar fallbacks when `SimdBackend::scalar()` is selected or on targets
@@ -21,9 +21,7 @@
 use crate::backend::SimdBackend;
 use crate::error::FftError;
 use crate::fft::{FftBackend, FftSize};
-use crate::simd_fft_aosoa::{
-    rfft_forward_aosoa4, rfft_forward_aosoa8, rfft_inverse_aosoa4, rfft_inverse_aosoa8,
-};
+use crate::simd_fft_aosoa::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
 use crate::simd_fft_stockham::{
     stockham_r4_final_inv_interleave_scalar, stockham_r4_final_inv_interleave_simd,
     stockham_r4_pass0_split_inv_scalar, stockham_r4_pass0_split_inv_simd,
@@ -64,8 +62,8 @@ impl SimdFft {
 
     /// Exact read-only twiddle table size in bytes, `0 B` bit-reversal ROM:
     /// - default: `163,616 B` = `65,504 B` contiguous per-stage `W^1` tables + `98,112 B` packed
-    ///   Radix-4 `TW_R4_PKT` (`W^1, W^2, W^3`), shared by the AoSoA-4 (NEON/SSE4.2/WASM128) and
-    ///   AoSoA-8 (AVX2+FMA) kernels;
+    ///   Radix-4 `TW_R4_PKT` (`W^1, W^2, W^3`) of the AoSoA-4 kernel (NEON, SSE4.2, AVX2+FMA,
+    ///   WASM128);
     /// - `compact-fft-rom`: `16,388 B` single quarter-wave table (`4,097` `f32`).
     #[must_use]
     #[inline]
@@ -1579,12 +1577,9 @@ fn rfft_forward_simd_impl<S: Simd>(
     scratch: &mut [f32],
 ) {
     let m = size.half_len();
-    if S::f32s::LEN == 4 {
+    // AVX2 (`LEN == 8`) runs AoSoA-4 + FMA: 256-bit AoSoA-8 loses on Zen 1 (split 128-bit FP).
+    if S::f32s::LEN == 4 || S::f32s::LEN == 8 {
         rfft_forward_aosoa4(simd, time_in, spec_re, spec_im, scratch, m);
-        return;
-    }
-    if S::f32s::LEN == 8 {
-        rfft_forward_aosoa8(simd, time_in, spec_re, spec_im, scratch, m);
         return;
     }
     let log2_m = m.trailing_zeros();
@@ -1631,12 +1626,9 @@ fn rfft_inverse_simd_impl<S: Simd>(
     scratch: &mut [f32],
 ) {
     let m = size.half_len();
-    if S::f32s::LEN == 4 {
+    // AVX2 runs AoSoA-4 + FMA (see `rfft_forward_simd_impl`).
+    if S::f32s::LEN == 4 || S::f32s::LEN == 8 {
         rfft_inverse_aosoa4(simd, spec_re, spec_im, time_out, scratch, m);
-        return;
-    }
-    if S::f32s::LEN == 8 {
-        rfft_inverse_aosoa8(simd, spec_re, spec_im, time_out, scratch, m);
         return;
     }
     let log2_m = m.trailing_zeros();
