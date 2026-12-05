@@ -77,17 +77,17 @@ Notes:
 - AVX2 dispatches the 128-bit AoSoA-4 kernel. With 256-bit AoSoA-8, Zen 1's split 128-bit datapaths gave +8..+21% at `N = 256..4096`, even with contiguous 8-lane twiddles.
 - The ARM64 `cpu7` (`taskset 80`) A/B of `0103c70` vs `161a88f` (11 interleaved rounds) shows no regression: -0.1..-3.2% at every `N`.
 
-### PR #3 (`perf/x86-pass0-r8-spills`): R8 pass-0 spills on Zen 1 (fwd + inv `ns/call`)
+### PR #5 (`perf/x86-pass0-r8-spills`, issue #3): R8 pass-0 spills on Zen 1 (fwd + inv `ns/call`)
 
 `pass0_r8_*_half` now finish the even DFT-4 before loading the odd inputs, and `st_8pkts` stores
 `r0..3 | i0..3` before transposing `r4..7 | i4..7`. Windows `.s` of the AVX2 R8 pass-0 loop:
 `155 -> 149` instructions, spills `8+8 -> 5+5` (forward) and `6+6 -> 5+5` (inverse). Zero spills is
 not reachable with 16 `xmm`: 16 vectors are live when the last input arrives.
-`ab_multi.py run --rounds 9 390bc4e m55 pr3`, 2 runs; cells are the **minimum over all 18 rounds**
-(`m55` = `main` `55b1fca`). A third run (`m55` vs `pr3`, 15 rounds) gave AVX2 `N = 1024` `-2.3%` and
+`ab_multi.py run --rounds 9 390bc4e m55 v3` (`v3` = this PR), 2 runs; cells are the **minimum over all 18 rounds**
+(`m55` = `main` `55b1fca`). A third run (`m55` vs `v3`, 15 rounds) gave AVX2 `N = 1024` `-2.3%` and
 SSE4.2 `N = 4096` `-3.3%` (one 9-round run had shown a one-sided `+15%` outlier there).
 
-| N | AVX2 `390bc4e` | AVX2 `55b1fca` | AVX2 PR #3 | vs `390bc4e` | vs `55b1fca` | SSE4.2 `390bc4e` | SSE4.2 `55b1fca` | SSE4.2 PR #3 | vs `390bc4e` | vs `55b1fca` |
+| N | AVX2 `390bc4e` | AVX2 `55b1fca` | AVX2 PR #5 | vs `390bc4e` | vs `55b1fca` | SSE4.2 `390bc4e` | SSE4.2 `55b1fca` | SSE4.2 PR #5 | vs `390bc4e` | vs `55b1fca` |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 64 | 181.2 | 178.1 | 175.0 | -3.4% | -1.7% | 206.2 | 196.9 | 200.0 | -3.0% | +1.6% |
 | 128 | 340.6 | 328.1 | 306.2 | -10.1% | -6.7% | 400.0 | 362.5 | 359.4 | -10.2% | -0.9% |
@@ -100,7 +100,7 @@ SSE4.2 `N = 4096` `-3.3%` (one 9-round run had shown a one-sided `+15%` outlier 
 | 16384 | 69050.0 | 45300.0 | 44500.0 | -35.6% | -1.8% | 76500.0 | 49350.0 | 47700.0 | -37.6% | -3.3% |
 
 `+1.6%` (SSE4.2 64) and `+0.6%` (AVX2 256) are one timer quantum (`3.1 ns`). Cortex-A78
-(`taskset 80`, 11 interleaved rounds, `55b1fca` vs PR #3): min-vs-min `-0.2..+0.1%` at every `N`.
+(`taskset 80`, 11 interleaved rounds, `55b1fca` vs PR #5): min-vs-min `-0.2..+0.1%` at every `N`.
 
 ---
 

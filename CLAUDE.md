@@ -20,7 +20,7 @@ SPDX-License-Identifier: MPL-2.0
 
 ## Current Workspace State (2026-12-05)
 - `main` = `55b1fca` (merge of PR #2 `exp/aosoa4-scratch`: AoSoA-4 Stockham, `TW_R4_PKT`, H1..H8, debug `inline(always)` gate `48ee92e`). PR #1 (`perf/neon-stockham-and-cache-opt`, `390bc4ef`) closed as superseded. `SM-Acoustics/rtconv-simd#65` merged (`89532ad`, pins `rtfft` `rev = 55b1fca`). The crate stays at `version = "0.1.0"` (no tags, no releases).
-- `perf/x86-pass0-r8-spills` (PR #3, closes #3): `pass0_r8_*_half` load the even DFT-4 inputs first and `st_8pkts` stores `r0..3 | i0..3` before transposing `r4..7 | i4..7` -> R8 pass-0 spills `8+8 -> 5+5` (fwd) and `6+6 -> 5+5` (inv) in the Windows `.s` (`149` insns/iter, was `155`). Zen 1 AVX2 `N = 1024`: `+3.6% -> +1.8%` vs `390bc4e` (`-1.7..-2.3%` vs `55b1fca`, 3 runs); A78 unchanged.
+- `perf/x86-pass0-r8-spills` (PR #5, closes issue #3): `pass0_r8_*_half` load the even DFT-4 inputs first and `st_8pkts` stores `r0..3 | i0..3` before transposing `r4..7 | i4..7` -> R8 pass-0 spills `8+8 -> 5+5` (fwd) and `6+6 -> 5+5` (inv) in the Windows `.s` (`149` insns/iter, was `155`). Zen 1 AVX2 `N = 1024`: `+3.6% -> +1.8%` vs `390bc4e` (`-1.7..-2.3%` vs `55b1fca`, 3 runs); A78 unchanged.
 - **Kernel facts (see memory / `src/simd_fft_aosoa.rs` docs):**
   - **Dispatch:** NEON, SSE4.2, **AVX2+FMA** and WASM128 all run AoSoA-4 (`f32x4`). AoSoA-8 (`f32x8`) stays oracle-tested but `#[cfg(test)]`: on Zen 1 it lost at every `N` (`+12..21%` at `N = 512..2048`). Re-measure on full-width AVX2 (Zen 2+, Haswell+) before dispatching it. AVX-512 (`LEN == 16`) runs the SoA Stockham kernel.
   - **No `array::map` / `from_fn` on SIMD values:** on `x86_64-pc-windows-msvc` (LLVM 23) `core::array::try_map` was outlined *without* `avx2,fma` (old `+57..+91%`).
@@ -36,7 +36,7 @@ SPDX-License-Identifier: MPL-2.0
 - **Noise is one-sided (throttling, background sync): whole rounds can run 2-8x slower, so median per-round deltas can swing +-10%, and a whole run can be off by ~15% at one `N`.** Read the min over rounds and repeat the run before trusting an outlier.
 
 ## Next Steps
-1. PR #3 (`perf/x86-pass0-r8-spills`): merge after CI is green; then PR #4 (scalar FPU path, `perf/scalar-fpu-dit-fma`) and PR #5 (AoSoA-8 on full-width AVX2 via a `workflow_dispatch` job, `perf/avx2-fullwidth-aosoa8-eval`, closes #4).
+1. PR #5 (`perf/x86-pass0-r8-spills`): merge after CI is green; then the scalar FPU path (`perf/scalar-fpu-dit-fma`) and AoSoA-8 on full-width AVX2 via a `workflow_dispatch` job (`perf/avx2-fullwidth-aosoa8-eval`, closes issue #4).
 2. After each merge to `main`: `SM-Acoustics/rtconv-simd` only needs a new `rtfft` `rev` if it wants the speed-up; `rom_table_bytes()` is unchanged (`163,616 B` / `16,388 B`).
 
 ## Mandatory Verification Commands
