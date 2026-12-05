@@ -19,6 +19,13 @@
 
 use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
 
+/// Cache-line (64 B) alignment for the twiddle ROM: a plain `[f32; N]` static is only 4 B
+/// aligned, so its address mod 64 depends on link order and up to 1 in 4 of the 128-bit twiddle
+/// loads can split a cache line (build-to-build swings of `~10%` measured on Zen 1).
+#[cfg(not(feature = "compact-fft-rom"))]
+#[repr(C, align(64))]
+pub(crate) struct CacheAligned<T>(pub(crate) T);
+
 include!(concat!(env!("OUT_DIR"), "/simd_fft_tables_gen.rs"));
 
 /// Exact ROM size in bytes of the `SimdFft` twiddle tables (`16,388 B`).
@@ -45,8 +52,8 @@ pub(crate) const FRAC_1_SQRT_2_F32: f32 = f32::from_bits(0x3f35_04f3);
 pub(crate) fn tw_w1_slices(stage_s: usize) -> (&'static [f32], &'static [f32]) {
     let off = stage_s - 4;
     (
-        &TW_W1_COS[off..off + stage_s],
-        &TW_W1_SIN[off..off + stage_s],
+        &TW_W1_COS.0[off..off + stage_s],
+        &TW_W1_SIN.0[off..off + stage_s],
     )
 }
 
@@ -57,7 +64,7 @@ pub(crate) fn tw_w1_slices(stage_s: usize) -> (&'static [f32], &'static [f32]) {
 pub(crate) fn tw_r4_pkts(stage_s: usize) -> &'static [[f32; 24]] {
     let off = (stage_s - 8) / 4;
     let len = stage_s / 4;
-    &TW_R4_PKT[off..off + len]
+    &TW_R4_PKT.0[off..off + len]
 }
 
 /// Scalar first-quadrant `(cos, sin)` lookup for `W_{4*stage_s}^k` (`k < stage_s`).
@@ -66,7 +73,7 @@ pub(crate) fn twiddle_w1_scalar(stage_s: usize, k: usize) -> (f32, f32) {
     #[cfg(not(feature = "compact-fft-rom"))]
     {
         let idx = (stage_s - 4) + k;
-        (TW_W1_COS[idx], TW_W1_SIN[idx])
+        (TW_W1_COS.0[idx], TW_W1_SIN.0[idx])
     }
     #[cfg(feature = "compact-fft-rom")]
     {
@@ -107,8 +114,8 @@ pub(crate) fn load_w1_f32x4<S: Simd>(simd: S, stage_s: usize, k: usize) -> (f32x
     {
         let off = (stage_s - 4) + k;
         (
-            f32x4::from_slice(simd, &TW_W1_COS[off..off + 4]),
-            f32x4::from_slice(simd, &TW_W1_SIN[off..off + 4]),
+            f32x4::from_slice(simd, &TW_W1_COS.0[off..off + 4]),
+            f32x4::from_slice(simd, &TW_W1_SIN.0[off..off + 4]),
         )
     }
     #[cfg(feature = "compact-fft-rom")]
@@ -142,8 +149,8 @@ pub(crate) fn load_w1_f32x8<S: Simd>(simd: S, stage_s: usize, k: usize) -> (f32x
     {
         let off = (stage_s - 4) + k;
         (
-            f32x8::from_slice(simd, &TW_W1_COS[off..off + 8]),
-            f32x8::from_slice(simd, &TW_W1_SIN[off..off + 8]),
+            f32x8::from_slice(simd, &TW_W1_COS.0[off..off + 8]),
+            f32x8::from_slice(simd, &TW_W1_SIN.0[off..off + 8]),
         )
     }
     #[cfg(feature = "compact-fft-rom")]

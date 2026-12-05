@@ -51,7 +51,7 @@ fn main() {
     f32_src.push_str("#[cfg(not(feature = \"compact-fft-rom\"))]\n");
     let _ = writeln!(
         f32_src,
-        "pub(crate) static TW_W1_COS: [f32; {F32_W1_LEN}] = ["
+        "pub(crate) static TW_W1_COS: CacheAligned<[f32; {F32_W1_LEN}]> = CacheAligned(["
     );
     let mut s = 4usize;
     while s <= F32_Q {
@@ -67,12 +67,12 @@ fn main() {
         }
         s <<= 1;
     }
-    f32_src.push_str("];\n");
+    f32_src.push_str("]);\n");
 
     f32_src.push_str("#[cfg(not(feature = \"compact-fft-rom\"))]\n");
     let _ = writeln!(
         f32_src,
-        "pub(crate) static TW_W1_SIN: [f32; {F32_W1_LEN}] = ["
+        "pub(crate) static TW_W1_SIN: CacheAligned<[f32; {F32_W1_LEN}]> = CacheAligned(["
     );
     let mut s = 4usize;
     while s <= F32_Q {
@@ -88,7 +88,7 @@ fn main() {
         }
         s <<= 1;
     }
-    f32_src.push_str("];\n");
+    f32_src.push_str("]);\n");
 
     // Packed AoSoA-4 Radix-4 twiddle packets `[c1(4), s1(4), c2(4), s2(4), c3(4), s3(4)]`
     // for stages `s = 8, 16, ..., 2048` (`1,022` packets = `98,112 B`).
@@ -103,7 +103,7 @@ fn main() {
     f32_src.push_str("#[cfg(not(feature = \"compact-fft-rom\"))]\n");
     let _ = writeln!(
         f32_src,
-        "pub(crate) static TW_R4_PKT: [[f32; 24]; {F32_R4_PKTS}] = ["
+        "pub(crate) static TW_R4_PKT: CacheAligned<[[f32; 24]; {F32_R4_PKTS}]> = CacheAligned(["
     );
     let mut s = 8usize;
     while s <= F32_Q / 2 {
@@ -151,7 +151,7 @@ fn main() {
         }
         s <<= 1;
     }
-    f32_src.push_str("];\n");
+    f32_src.push_str("]);\n");
 
     fs::write(out_dir.join("simd_fft_tables_gen.rs"), f32_src)
         .expect("failed to write simd_fft_tables_gen.rs");
