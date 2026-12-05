@@ -28,35 +28,48 @@ use crate::simd_fft_tables::{FRAC_1_SQRT_2_F32, load_w1_f32x4, twiddle_w1_scalar
 use crate::simd_fft_tables::{tw_r4_pkts, tw_w1_slices};
 use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
 
+/// `p * q - a * b` with one product fused: `fmul` + `fmls` on NEON (`(-a).mul_add`). On x86 a
+/// 128-bit `neg` is an `xor` on `i64x2` that LLVM never folds into `vfnmadd`/`subps` (one extra
+/// `vxorps` per use, also on SSE4.2), so it fuses `p * q` with `mul_sub` instead (`vfmsub`).
+macro_rules! mul_diff {
+    ($p:expr, $q:expr, $a:expr, $b:expr) => {
+        if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+            $p.mul_sub($q, $a * $b)
+        } else {
+            (-$a).mul_add($b, $p * $q)
+        }
+    };
+}
+
 /// Computes `W^3 = W^1 * W^2` with `fmls`-friendly FMA (zero `fneg` on NEON).
 macro_rules! compute_w3 {
     ($c1:expr, $s1:expr, $c2:expr, $s2:expr) => {{
-        let c3 = (-$s1).mul_add($s2, $c1 * $c2);
+        let c3 = mul_diff!($c1, $c2, $s1, $s2);
         let s3 = $c1.mul_add($s2, $s1 * $c2);
         (c3, s3)
     }};
 }
 
-/// Radix-4 complex butterfly with `fmls`-friendly FMA (`(-a).mul_add(b, acc)`).
+/// Radix-4 complex butterfly with `fmls`-friendly FMA (`mul_diff!`).
 macro_rules! r4_bfly {
     ($a0r:expr, $a0i:expr, $x1r:expr, $x1i:expr, $x2r:expr, $x2i:expr, $x3r:expr, $x3i:expr,
      $c1:expr, $s1:expr, $c2:expr, $s2:expr, $c3:expr, $s3:expr, $inverse:expr) => {{
         let (a1r, a1i, a2r, a2i, a3r, a3i) = if !$inverse {
             (
                 $x1r.mul_add($c1, $x1i * $s1),
-                (-$x1r).mul_add($s1, $x1i * $c1),
+                mul_diff!($x1i, $c1, $x1r, $s1),
                 $x2r.mul_add($c2, $x2i * $s2),
-                (-$x2r).mul_add($s2, $x2i * $c2),
+                mul_diff!($x2i, $c2, $x2r, $s2),
                 $x3r.mul_add($c3, $x3i * $s3),
-                (-$x3r).mul_add($s3, $x3i * $c3),
+                mul_diff!($x3i, $c3, $x3r, $s3),
             )
         } else {
             (
-                (-$x1i).mul_add($s1, $x1r * $c1),
+                mul_diff!($x1r, $c1, $x1i, $s1),
                 $x1r.mul_add($s1, $x1i * $c1),
-                (-$x2i).mul_add($s2, $x2r * $c2),
+                mul_diff!($x2r, $c2, $x2i, $s2),
                 $x2r.mul_add($s2, $x2i * $c2),
-                (-$x3i).mul_add($s3, $x3r * $c3),
+                mul_diff!($x3r, $c3, $x3i, $s3),
                 $x3r.mul_add($s3, $x3i * $c3),
             )
         };
@@ -554,31 +567,30 @@ fn pass0_r8_time_half<S: Simd, const W: usize>(
 
         let t1r = (o1r + o1i) * c;
         let t1i = (o1i - o1r) * c;
-        let t2r = o2i;
-        let t2i = -o2r;
+        // `t2 = -j * o2` and `t3i = -(o3r + o3i) * c` folded into the output signs (exact).
         let t3r = (o3i - o3r) * c;
-        let t3i = -(o3r + o3i) * c;
+        let t3i = (o3r + o3i) * c;
 
         st_8pkts::<S, W>(
             [
                 e0r + o0r,
                 e1r + t1r,
-                e2r + t2r,
+                e2r + o2i,
                 e3r + t3r,
                 e0r - o0r,
                 e1r - t1r,
-                e2r - t2r,
+                e2r - o2i,
                 e3r - t3r,
             ],
             [
                 e0i + o0i,
                 e1i + t1i,
-                e2i + t2i,
-                e3i + t3i,
+                e2i - o2r,
+                e3i - t3i,
                 e0i - o0i,
                 e1i - t1i,
-                e2i - t2i,
-                e3i - t3i,
+                e2i + o2r,
+                e3i + t3i,
             ],
             out,
         );
@@ -788,30 +800,29 @@ fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
 
             let t1r = (o1r - o1i) * c;
             let t1i = (o1r + o1i) * c;
-            let t2r = -o2i;
-            let t2i = o2r;
-            let t3r = -(o3r + o3i) * c;
+            // `t2 = j * o2` and `t3r = -(o3r + o3i) * c` folded into the output signs (exact).
+            let t3r = (o3r + o3i) * c;
             let t3i = (o3r - o3i) * c;
 
             st_8pkts::<S, W>(
                 [
                     e0r + o0r,
                     e1r + t1r,
-                    e2r + t2r,
-                    e3r + t3r,
+                    e2r - o2i,
+                    e3r - t3r,
                     e0r - o0r,
                     e1r - t1r,
-                    e2r - t2r,
-                    e3r - t3r,
+                    e2r + o2i,
+                    e3r + t3r,
                 ],
                 [
                     e0i + o0i,
                     e1i + t1i,
-                    e2i + t2i,
+                    e2i + o2r,
                     e3i + t3i,
                     e0i - o0i,
                     e1i - t1i,
-                    e2i - t2i,
+                    e2i - o2r,
                     e3i - t3i,
                 ],
                 out,
@@ -1597,7 +1608,7 @@ fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
         #[cfg(feature = "compact-fft-rom")]
         let (wc, ws) = V::ld_w1(simd, half_m, 1 + tw * W);
         let wb_re = wc.mul_add(b_re, ws * b_im);
-        let wb_im = (-ws).mul_add(b_re, wc * b_im);
+        let wb_im = mul_diff!(wc, b_im, ws, b_re);
 
         (a_re + wb_re).store_slice(or_lo);
         (a_im + wb_im).store_slice(oi_lo);
@@ -1712,7 +1723,7 @@ fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
         let (wc, ws) = (V::from_slice(simd, tw.0), V::from_slice(simd, tw.1));
         #[cfg(feature = "compact-fft-rom")]
         let (wc, ws) = V::ld_w1(simd, half_m, 1 + tw * W);
-        let o_re = (-ws).mul_add(d_im, wc * d_re);
+        let o_re = mul_diff!(wc, d_re, ws, d_im);
         let o_im = wc.mul_add(d_im, ws * d_re);
 
         let cur_re = e_re - o_im;
