@@ -51,6 +51,32 @@ SPDX-License-Identifier: MPL-2.0
 | `HybridConvolver` | 16384 | `SPREAD` | 3.23 / 8.51 | **2.66** / **4.81** | 2.68 / 4.90 | 2.71 / 5.26 |
 | `NonUniformConvolver` | 16384 | `D32..2048` | 3.09 / 66.50 | 2.85 / **29.29** (staged) | 3.28 / 32.81 | **2.77** / 39.02 |
 
+
+### `exp/aosoa4-scratch` A/B on Zen 1 (`0103c70` vs `390bc4e`, fwd + inv `ns/call`)
+
+AoSoA-4 Stockham (`f32x4`, AVX2 with FMA) vs the previous SoA Stockham (`390bc4e`, `f32x8` on AVX2).
+Measured with `run_zen1_ab.py --rounds 9`: interleaved AB/BA processes, pinned to CPU 2,
+`x86_64-pc-windows-msvc`, `rustc 1.100.1` / LLVM `23.1.5`. Each process reports the median of
+200..500 timed batches. The table gives the **minimum over the 9 rounds**, because noise on this
+laptop is one-sided (throttling). `Δ` covers 2 independent runs. Correctness: `Avx2` SNR
+`> 137 dB`, Parseval `< 1e-7`.
+
+| N | AVX2 `390bc4e` | AVX2 `0103c70` | AVX2 `Δ` | SSE4.2 `390bc4e` | SSE4.2 `0103c70` | SSE4.2 `Δ` |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 181.2 | 178.1 | -1.7% | 206.2 | 196.9 | -4.5..-6.0% |
+| 128 | 340.6 | 331.2 | -2.8% | 400.0 | 362.5 | -9.4..-13.4% |
+| 256 | 553.1 | 559.4 | +1.1% | 662.5 | 637.5 | -3.8..-12.4% |
+| 512 | 1031.2 | 1043.8 | +0.9..+1.2% | 1262.5 | 1228.1 | -2.7% |
+| 1024 | 2100.0 | 2175.0 | +3.6% | 2462.5 | 2462.5 | 0.0..-2.5% |
+| 2048 | 4262.5 | 4162.5 | -2.3..-2.6% | 5062.5 | 4975.0 | -1.7..-6.1% |
+| 4096 | 10100.0 | 9800.0 | -3.0..-3.4% | 11300.0 | 10550.0 | -6.6% |
+| 8192 | 27350.0 | 20500.0 | **-25.0..-30.2%** | 34700.0 | 23200.0 | **-33.1..-33.2%** |
+| 16384 | 69900.0 | 45550.0 | **-34.8..-35.1%** | 82750.0 | 48850.0 | **-36.1..-41.0%** |
+
+Notes:
+- AVX2 dispatches the 128-bit AoSoA-4 kernel. With 256-bit AoSoA-8, Zen 1's split 128-bit datapaths gave +8..+21% at `N = 256..4096`, even with contiguous 8-lane twiddles.
+- The ARM64 `cpu7` (`taskset 80`) A/B of `0103c70` vs `161a88f` (11 interleaved rounds) shows no regression: -0.1..-3.2% at every `N`.
+
 ---
 
 ## 2. ARM64 — Moto G53 5G (`SM4350`, `cpu7` @ 2.21 GHz, NEON)
