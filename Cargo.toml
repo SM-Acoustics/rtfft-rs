@@ -8,7 +8,6 @@ edition = "2024"
 rust-version = "1.89"
 license = "MPL-2.0"
 repository = "https://github.com/SM-Acoustics/rtfft-rs"
-homepage = "https://github.com/SM-Acoustics/rtfft-rs"
 description = "Allocation-free, #![no_std], #![forbid(unsafe_code)] real SIMD FFT engine (N = 64..=16384) with Stockham radix-4/8 passes and time-distributed staged execution."
 keywords = ["fft", "simd", "no-std", "dsp", "audio"]
 categories = ["algorithms", "embedded", "multimedia::audio", "no-std"]
@@ -23,7 +22,8 @@ default = []
 # Enables runtime CPU feature detection (`SimdBackend::detect()`) via `fearless_simd/std`.
 std = ["fearless_simd/std"]
 # Compact 16,388 B single quarter-wave twiddle ROM for Flash-constrained FPU MCUs,
-# replacing the default 65,504 B contiguous per-stage twiddle tables.
+# replacing the default 163,616 B ROM (65,504 B per-stage W1 tables + 98,112 B packed
+# Radix-4 TW_R4_PKT).
 compact-fft-rom = []
 # Opt-in scalar `microfft 0.6.0` fallback backend (`MicroFft`). Off by default.
 microfft-fallback = ["dep:microfft"]
@@ -37,3 +37,13 @@ microfft = { version = "0.6.0", default-features = false, features = ["size-1638
 name = "fft_bench"
 harness = false
 required-features = ["std"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
