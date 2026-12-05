@@ -1662,7 +1662,10 @@ pub(crate) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
         return;
     }
 
-    if q >= 4 {
+    // KB = 4 tiling keeps 6 twiddles live across 4 blocks: only on 32-register targets (NEON,
+    // AVX-512); 16-register x86-64 (SSE4.2 `xmm0..15`, AVX2 `ymm0..15`) stays at KB = 1.
+    let tile_kb4 = !cfg!(any(target_arch = "x86", target_arch = "x86_64")) || lanes >= 16;
+    if q >= 4 && tile_kb4 {
         match s {
             16 => {
                 stockham_r4_tiled4_const_simd::<S, 16, INVERSE>(
