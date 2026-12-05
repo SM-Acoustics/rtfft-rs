@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # RFFT SIMD em Rust seguro: revisão de literatura e síntese arquitetural
 
-**Projeto:** `SM-Acoustics/rtfft-rs` v0.2 | **Data:** 5 de dezembro de 2026
+**Projeto:** `SM-Acoustics/rtfft-rs` (pré-release `0.1.0`) | **Data:** 5 de dezembro de 2026
 
 > **Nota de Verificação e Errata (auditoria contra o código real de `rtfft-rs` e `fearless_simd 1.3.0`):**
 > 1. **`fearless_simd 1.3.0` confirmado no crates.io e `Cargo.lock`:** a versão `1.3.0` está resolvida e compilando em Rust 1.89+ / 1.100.1. Além de `mul_add`/`mul_sub`, a API segura expõe nativamente `reverse()` (`swizzle_dyn`) e `slide::<SHIFT>(b)` (`vextq_u8`/`ext` no NEON e `_mm_alignr_epi8`/`vpalignr` no AVX2). Em `neon.rs`, `mul_sub_f32x4(a, b, c)` expande para `mul_add_f32x4(a, b, -c)`, explicando o `fneg` observado; `(-ai).mul_add(s, ar * c)` baixa para `fmls` nativo sem `fneg`.
@@ -85,7 +85,7 @@ Este trabalho examina RFFT/IRFFT `binary32` de 64 a 16384 pontos sob restriçõe
 
 ---
 
-## 4. Roadmap Falsificável para `rtfft-rs` v0.2
+## 4. Roadmap Falsificável para `rtfft-rs`
 
 | ID | Hipótese | Experimento isolado | Critério de aceitação |
 |---|---|---|---|
