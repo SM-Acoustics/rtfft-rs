@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Experimental AoSoA-4 (`[re0..3, im0..3]`, 32 B / half cache line per 4 complex samples)
-//! Stockham Radix-4 / Radix-8 kernel for 4-lane SIMD targets (AArch64 NEON, x86 SSE, WASM128).
+//! AoSoA-`W` (`[re(W), im(W)]` packets of `2 * W` floats) Stockham Radix-4 / Radix-8 real FFT
+//! kernel, generic over the packet width:
+//! - `W = 4` (`f32x4`, 32 B packets): AArch64 NEON, x86 SSE4.2, WASM128.
+//! - `W = 8` (`f32x8`, 64 B packets): x86-64 AVX2+FMA (`KB = 1`, one packet butterfly live).
 //!
 //! ## Zero-Extra-RAM Two-Half Representation
-//! Every `M`-point complex buffer (`2 * M` floats = `M / 4` packets of 8 floats) is passed as
-//! `(lo, hi)` of length `M` floats each (`0..M/2` and `M/2..M`). Both `scratch[..2*M]` and
-//! `(spec_re[..M], spec_im[..M])` share this representation (`scratch_len_f32 == N`).
+//! Every `M`-point complex buffer (`2 * M` floats = `M / W` packets) is passed as `(lo, hi)` of
+//! length `M` floats each (complex `0..M/2` and `M/2..M` for every `W`). Both `scratch[..2*M]`
+//! and `(spec_re[..M], spec_im[..M])` share this representation (`scratch_len_f32 == N`).
 //!
 //! ## Packed Radix-4 Twiddle ROM (`TW_R4_PKT`)
 //! Under the default ROM profile (`not(feature = "compact-fft-rom")`), `W^1`, `W^2` (including
@@ -15,14 +17,19 @@
 //! `[c1(4), s1(4), c2(4), s2(4), c3(4), s3(4)]` (96 B = 3x `ldp q` from 1 single pointer),
 //! reducing active memory streams to **9** (4 in + 4 out + 1 twiddle), eliminating `W^3`
 //! synthesis and `fneg` in all Stockham stages `s >= 16` and the final inverse interleave stage.
+//! `W = 8` reads the same table as pairs of 4-lane packets (2x 128-bit loads + `vinsertf128` per
+//! twiddle vector), so AoSoA-8 adds **0 B** of ROM. Under `compact-fft-rom` both widths
+//! synthesize `W^2` / `W^3` from the `16,388 B` quarter-wave table.
 
+#[cfg(feature = "compact-fft-rom")]
+use crate::simd_fft_tables::load_w1_f32x8;
 use crate::simd_fft_tables::{FRAC_1_SQRT_2_F32, load_w1_f32x4, twiddle_w1_scalar};
 #[cfg(not(feature = "compact-fft-rom"))]
 use crate::simd_fft_tables::{tw_r4_pkts, tw_w1_slices};
-use fearless_simd::{Simd, f32x4, prelude::*};
+use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
 
 /// Computes `W^3 = W^1 * W^2` with `fmls`-friendly FMA (zero `fneg` on NEON).
-macro_rules! compute_w3_f32x4 {
+macro_rules! compute_w3 {
     ($c1:expr, $s1:expr, $c2:expr, $s2:expr) => {{
         let c3 = (-$s1).mul_add($s2, $c1 * $c2);
         let s3 = $c1.mul_add($s2, $s1 * $c2);
@@ -30,8 +37,8 @@ macro_rules! compute_w3_f32x4 {
     }};
 }
 
-/// Radix-4 complex butterfly on `f32x4` with `fmls`-friendly FMA (`(-a).mul_add(b, acc)`).
-macro_rules! r4_bfly_f32x4 {
+/// Radix-4 complex butterfly with `fmls`-friendly FMA (`(-a).mul_add(b, acc)`).
+macro_rules! r4_bfly {
     ($a0r:expr, $a0i:expr, $x1r:expr, $x1i:expr, $x2r:expr, $x2i:expr, $x3r:expr, $x3i:expr,
      $c1:expr, $s1:expr, $c2:expr, $s2:expr, $c3:expr, $s3:expr, $inverse:expr) => {{
         let (a1r, a1i, a2r, a2i, a3r, a3i) = if !$inverse {
@@ -87,35 +94,58 @@ macro_rules! r4_bfly_f32x4 {
     }};
 }
 
+/// AoSoA-`W` packet `[re(W), im(W)]`.
+type Pkt<const W: usize> = [[f32; W]; 2];
+
+/// Views `x` as consecutive groups of `R` rows of `W` floats (bounds-check-free iteration).
 #[inline(always)]
-fn load_pkt<S: Simd>(simd: S, pkt: &[f32; 8]) -> (f32x4<S>, f32x4<S>) {
-    (
-        f32x4::from_slice(simd, &pkt[0..4]),
-        f32x4::from_slice(simd, &pkt[4..8]),
-    )
+fn rows<const W: usize, const R: usize>(x: &[f32]) -> &[[[f32; W]; R]] {
+    x.as_chunks::<W>().0.as_chunks::<R>().0
 }
 
+/// Mutable [`rows`].
 #[inline(always)]
-fn store_pkt<S: Simd>(re: f32x4<S>, im: f32x4<S>, dst: &mut [f32; 8]) {
-    re.store_slice(&mut dst[0..4]);
-    im.store_slice(&mut dst[4..8]);
+fn rows_mut<const W: usize, const R: usize>(x: &mut [f32]) -> &mut [[[f32; W]; R]] {
+    x.as_chunks_mut::<W>().0.as_chunks_mut::<R>().0
 }
 
-#[cfg(not(feature = "compact-fft-rom"))]
-#[allow(clippy::type_complexity)]
-#[inline(always)]
-fn load_tw_r4_pkt<S: Simd>(
-    simd: S,
-    pkt: &[f32; 24],
-) -> (f32x4<S>, f32x4<S>, f32x4<S>, f32x4<S>, f32x4<S>, f32x4<S>) {
-    (
-        f32x4::from_slice(simd, &pkt[0..4]),
-        f32x4::from_slice(simd, &pkt[4..8]),
-        f32x4::from_slice(simd, &pkt[8..12]),
-        f32x4::from_slice(simd, &pkt[12..16]),
-        f32x4::from_slice(simd, &pkt[16..20]),
-        f32x4::from_slice(simd, &pkt[20..24]),
-    )
+/// Width-specific primitives of the AoSoA-`W` kernel (`f32x4` for `W = 4`, `f32x8` for `W = 8`).
+trait AosoaVec<S: Simd, const W: usize>: SimdFloat<S, Element = f32> {
+    /// `TW_R4_PKT` entry (or pair of entries) covering `W` consecutive twiddle indices
+    /// (`()` under `compact-fft-rom`, which has no packed table).
+    type Tw: 'static;
+
+    /// Packed twiddles of stage `stage_s` (`8..=2048`), `stage_s / W` entries (empty under
+    /// `compact-fft-rom`).
+    fn tw_pkts(stage_s: usize) -> &'static [Self::Tw];
+
+    /// Loads `[c1, s1, c2, s2, c3, s3]` from one packed twiddle entry.
+    #[cfg(not(feature = "compact-fft-rom"))]
+    fn ld_tw(simd: S, tw: &Self::Tw) -> [Self; 6];
+
+    /// Loads `W` first-quadrant `(cos, sin)` of `W_{4*stage_s}^k` starting at `k`.
+    #[cfg(feature = "compact-fft-rom")]
+    fn ld_w1(simd: S, stage_s: usize, k: usize) -> (Self, Self);
+
+    /// Stores `(re, im)` as `W` interleaved complex samples.
+    fn st_interleave(re: Self, im: Self, dst: &mut [[f32; W]; 2]);
+
+    /// `[a[1], .., a[W-1], b[0]]` (NEON `ext #4`).
+    fn slide_next(self, b: Self) -> Self;
+
+    /// `[a[W-1], b[0], .., b[W-2]]` (NEON `ext #12`).
+    fn slide_prev(self, b: Self) -> Self;
+
+    #[inline(always)]
+    fn ld_pkt(simd: S, p: &Pkt<W>) -> (Self, Self) {
+        (Self::from_slice(simd, &p[0]), Self::from_slice(simd, &p[1]))
+    }
+
+    #[inline(always)]
+    fn st_pkt(self, im: Self, p: &mut Pkt<W>) {
+        self.store_slice(&mut p[0]);
+        im.store_slice(&mut p[1]);
+    }
 }
 
 #[inline(always)]
@@ -132,38 +162,260 @@ fn transpose_4x4<S: Simd>(v: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
     ]
 }
 
+/// Stores two 128-bit halves into one 8-float row (`vmovups xmm` + `vextractf128 m128`).
 #[inline(always)]
-fn store_4_pkts<S: Simd>(r: [f32x4<S>; 4], i: [f32x4<S>; 4], dst: &mut [f32; 32]) {
-    let tr = transpose_4x4(r);
-    let ti = transpose_4x4(i);
-    tr[0].store_slice(&mut dst[0..4]);
-    ti[0].store_slice(&mut dst[4..8]);
-    tr[1].store_slice(&mut dst[8..12]);
-    ti[1].store_slice(&mut dst[12..16]);
-    tr[2].store_slice(&mut dst[16..20]);
-    ti[2].store_slice(&mut dst[20..24]);
-    tr[3].store_slice(&mut dst[24..28]);
-    ti[3].store_slice(&mut dst[28..32]);
+fn st2<S: Simd>(row: &mut [f32; 8], a: f32x4<S>, b: f32x4<S>) {
+    a.store_slice(&mut row[..4]);
+    b.store_slice(&mut row[4..]);
 }
 
+/// Loads 4 interleaved complex samples as `(re, im)`.
 #[inline(always)]
-fn store_8_pkts<S: Simd>(r: [f32x4<S>; 8], i: [f32x4<S>; 8], dst: &mut [f32; 64]) {
-    let tr_lo = transpose_4x4([r[0], r[1], r[2], r[3]]);
-    let tr_hi = transpose_4x4([r[4], r[5], r[6], r[7]]);
-    let ti_lo = transpose_4x4([i[0], i[1], i[2], i[3]]);
-    let ti_hi = transpose_4x4([i[4], i[5], i[6], i[7]]);
-    for k in 0..4 {
-        let base = k * 16;
-        tr_lo[k].store_slice(&mut dst[base..base + 4]);
-        ti_lo[k].store_slice(&mut dst[base + 4..base + 8]);
-        tr_hi[k].store_slice(&mut dst[base + 8..base + 12]);
-        ti_hi[k].store_slice(&mut dst[base + 12..base + 16]);
+fn ld_deinterleave<S: Simd>(simd: S, c: &[f32; 8]) -> (f32x4<S>, f32x4<S>) {
+    f32x4::from_slice(simd, &c[..4]).deinterleave(f32x4::from_slice(simd, &c[4..]))
+}
+
+/// Loads lanes `4h..4h+4` of an AoSoA-`W` packet as `(re, im)`.
+#[inline(always)]
+fn ld_pkt4<S: Simd, const W: usize>(simd: S, p: &Pkt<W>, h: usize) -> (f32x4<S>, f32x4<S>) {
+    (
+        f32x4::from_slice(simd, &p[0][4 * h..4 * h + 4]),
+        f32x4::from_slice(simd, &p[1][4 * h..4 * h + 4]),
+    )
+}
+
+/// Stores the outputs of a 4-lane pass-0 butterfly (`j = j0..j0+4`, indices `4j + r`) as
+/// AoSoA-`W` packets: `W = 4` -> 4x `[tr_j | ti_j]`; `W = 8` -> 2x `[tr_j, tr_j+1 | ti_j, ti_j+1]`.
+/// Straight-line stores: an array `into_iter()` here is not unrolled on x86 (stack round-trip).
+#[inline(always)]
+fn st_4pkts<S: Simd, const W: usize>(r: [f32x4<S>; 4], i: [f32x4<S>; 4], dst: &mut [[f32; 4]; 8]) {
+    let [t0, t1, t2, t3] = transpose_4x4(r);
+    let [u0, u1, u2, u3] = transpose_4x4(i);
+    let (x1, x2, x5, x6) = if W == 4 {
+        (u0, t1, u2, t3)
+    } else {
+        (t1, u0, t3, u2)
+    };
+    let [d0, d1, d2, d3, d4, d5, d6, d7] = dst;
+    t0.store_slice(d0);
+    x1.store_slice(d1);
+    x2.store_slice(d2);
+    u1.store_slice(d3);
+    t2.store_slice(d4);
+    x5.store_slice(d5);
+    x6.store_slice(d6);
+    u3.store_slice(d7);
+}
+
+/// Stores the outputs of a 4-lane Radix-8 pass-0 butterfly (indices `8j + r`) as AoSoA-`W`
+/// packets: `W = 4` -> per `j` `[r0..3 | i0..3]`, `[r4..7 | i4..7]`; `W = 8` -> `[r0..7 | i0..7]`.
+#[inline(always)]
+fn st_8pkts<S: Simd, const W: usize>(r: [f32x4<S>; 8], i: [f32x4<S>; 8], dst: &mut [[f32; 4]; 16]) {
+    let [r0, r1, r2, r3, r4, r5, r6, r7] = r;
+    let [i0, i1, i2, i3, i4, i5, i6, i7] = i;
+    let a = transpose_4x4([r0, r1, r2, r3]);
+    let d = transpose_4x4([i4, i5, i6, i7]);
+    let (b, c) = if W == 4 {
+        (
+            transpose_4x4([i0, i1, i2, i3]),
+            transpose_4x4([r4, r5, r6, r7]),
+        )
+    } else {
+        (
+            transpose_4x4([r4, r5, r6, r7]),
+            transpose_4x4([i0, i1, i2, i3]),
+        )
+    };
+    let [
+        o0,
+        o1,
+        o2,
+        o3,
+        o4,
+        o5,
+        o6,
+        o7,
+        o8,
+        o9,
+        o10,
+        o11,
+        o12,
+        o13,
+        o14,
+        o15,
+    ] = dst;
+    a[0].store_slice(o0);
+    b[0].store_slice(o1);
+    c[0].store_slice(o2);
+    d[0].store_slice(o3);
+    a[1].store_slice(o4);
+    b[1].store_slice(o5);
+    c[1].store_slice(o6);
+    d[1].store_slice(o7);
+    a[2].store_slice(o8);
+    b[2].store_slice(o9);
+    c[2].store_slice(o10);
+    d[2].store_slice(o11);
+    a[3].store_slice(o12);
+    b[3].store_slice(o13);
+    c[3].store_slice(o14);
+    d[3].store_slice(o15);
+}
+
+impl<S: Simd> AosoaVec<S, 4> for f32x4<S> {
+    #[cfg(not(feature = "compact-fft-rom"))]
+    type Tw = [f32; 24];
+    #[cfg(feature = "compact-fft-rom")]
+    type Tw = ();
+
+    #[inline(always)]
+    fn tw_pkts(stage_s: usize) -> &'static [Self::Tw] {
+        #[cfg(not(feature = "compact-fft-rom"))]
+        return tw_r4_pkts(stage_s);
+        #[cfg(feature = "compact-fft-rom")]
+        {
+            let _ = stage_s;
+            &[]
+        }
+    }
+
+    #[cfg(not(feature = "compact-fft-rom"))]
+    #[inline(always)]
+    fn ld_tw(simd: S, tw: &[f32; 24]) -> [Self; 6] {
+        [
+            f32x4::from_slice(simd, &tw[0..4]),
+            f32x4::from_slice(simd, &tw[4..8]),
+            f32x4::from_slice(simd, &tw[8..12]),
+            f32x4::from_slice(simd, &tw[12..16]),
+            f32x4::from_slice(simd, &tw[16..20]),
+            f32x4::from_slice(simd, &tw[20..24]),
+        ]
+    }
+
+    #[cfg(feature = "compact-fft-rom")]
+    #[inline(always)]
+    fn ld_w1(simd: S, stage_s: usize, k: usize) -> (Self, Self) {
+        load_w1_f32x4(simd, stage_s, k)
+    }
+
+    #[inline(always)]
+    fn st_interleave(re: Self, im: Self, dst: &mut [[f32; 4]; 2]) {
+        let (l, h) = re.interleave(im);
+        l.st_pkt(h, dst);
+    }
+
+    #[inline(always)]
+    fn slide_next(self, b: Self) -> Self {
+        self.slide::<1>(b)
+    }
+
+    #[inline(always)]
+    fn slide_prev(self, b: Self) -> Self {
+        self.slide::<3>(b)
     }
 }
 
-/// Pass 0 forward Stockham Radix-4 from interleaved `time_in[..2*m]` into AoSoA-4 `(dst_lo, dst_hi)`.
+impl<S: Simd> AosoaVec<S, 8> for f32x8<S> {
+    #[cfg(not(feature = "compact-fft-rom"))]
+    type Tw = [[f32; 24]; 2];
+    #[cfg(feature = "compact-fft-rom")]
+    type Tw = ();
+
+    #[inline(always)]
+    fn tw_pkts(stage_s: usize) -> &'static [Self::Tw] {
+        #[cfg(not(feature = "compact-fft-rom"))]
+        return tw_r4_pkts(stage_s).as_chunks::<2>().0;
+        #[cfg(feature = "compact-fft-rom")]
+        {
+            let _ = stage_s;
+            &[]
+        }
+    }
+
+    // shortcut: 2x 128-bit loads + `vinsertf128` per twiddle (0 B extra ROM); a dedicated 256-bit
+    // `TW_R4_PKT_8` (+97,920 B) would allow `vfmadd231ps ymm, ymm, [mem]` folding if Zen
+    // profiling shows the load ports saturated.
+    #[cfg(not(feature = "compact-fft-rom"))]
+    #[inline(always)]
+    fn ld_tw(simd: S, tw: &[[f32; 24]; 2]) -> [Self; 6] {
+        let [a, b] = tw;
+        let v = |o: usize| {
+            f32x4::from_slice(simd, &a[o..o + 4]).combine(f32x4::from_slice(simd, &b[o..o + 4]))
+        };
+        [v(0), v(4), v(8), v(12), v(16), v(20)]
+    }
+
+    #[cfg(feature = "compact-fft-rom")]
+    #[inline(always)]
+    fn ld_w1(simd: S, stage_s: usize, k: usize) -> (Self, Self) {
+        load_w1_f32x8(simd, stage_s, k)
+    }
+
+    /// 128-bit `interleave` on split halves (avoids `interleave_f32x8`'s 2x `vperm2f128`).
+    #[inline(always)]
+    fn st_interleave(re: Self, im: Self, dst: &mut [[f32; 8]; 2]) {
+        let (rl, rh) = re.split();
+        let (il, ih) = im.split();
+        let (a, b) = rl.interleave(il);
+        let (c, d) = rh.interleave(ih);
+        st2(&mut dst[0], a, b);
+        st2(&mut dst[1], c, d);
+    }
+
+    #[inline(always)]
+    fn slide_next(self, b: Self) -> Self {
+        self.slide::<1>(b)
+    }
+
+    #[inline(always)]
+    fn slide_prev(self, b: Self) -> Self {
+        self.slide::<7>(b)
+    }
+}
+
+/// Hoisted twiddles of the `s == 4` stage (`k = 0..4`).
 #[inline(always)]
-fn pass0_r4_time_half<S: Simd>(
+fn tw_s4<S: Simd>(simd: S) -> [f32x4<S>; 6] {
+    let (c1, s1) = load_w1_f32x4(simd, 4, 0);
+    let sq = FRAC_1_SQRT_2_F32;
+    let c2 = f32x4::from_slice(simd, &[1.0f32, sq, 0.0, -sq]);
+    let s2 = f32x4::from_slice(simd, &[0.0f32, sq, 1.0, sq]);
+    let (c3, s3) = compute_w3!(c1, s1, c2, s2);
+    [c1, s1, c2, s2, c3, s3]
+}
+
+/// Hoisted twiddles of the `s == 8` stage as 4-lane halves (`k = 0..4`, `k = 4..8`).
+#[inline(always)]
+fn tw_s8<S: Simd>(simd: S) -> [[f32x4<S>; 6]; 2] {
+    #[cfg(not(feature = "compact-fft-rom"))]
+    {
+        let tw = tw_r4_pkts(8);
+        [
+            <f32x4<S> as AosoaVec<S, 4>>::ld_tw(simd, &tw[0]),
+            <f32x4<S> as AosoaVec<S, 4>>::ld_tw(simd, &tw[1]),
+        ]
+    }
+    #[cfg(feature = "compact-fft-rom")]
+    {
+        let (c1_lo, s1_lo) = load_w1_f32x4(simd, 8, 0);
+        let (c1_hi, s1_hi) = load_w1_f32x4(simd, 8, 4);
+        let (c2_lo, s2_lo) = load_w1_f32x4(simd, 4, 0);
+        let (c2_hi, s2_hi) = (-s2_lo, c2_lo);
+        let (c3_lo, s3_lo) = compute_w3!(c1_lo, s1_lo, c2_lo, s2_lo);
+        let (c3_hi, s3_hi) = compute_w3!(c1_hi, s1_hi, c2_hi, s2_hi);
+        [
+            [c1_lo, s1_lo, c2_lo, s2_lo, c3_lo, s3_lo],
+            [c1_hi, s1_hi, c2_hi, s2_hi, c3_hi, s3_hi],
+        ]
+    }
+}
+
+/// Pass 0 forward Stockham Radix-4 from interleaved time samples into AoSoA-`W` packets.
+///
+/// Pass 0 always runs on 4-lane vectors: AVX2 `W = 8` would need `vinsertf128`/`vextractf128`
+/// around every load/store and spills 16 YMM (Zen 1 splits 256-bit ops into 2x 128-bit anyway).
+#[inline(always)]
+fn pass0_r4_time_half<S: Simd, const W: usize>(
     simd: S,
     t0: &[f32],
     t1: &[f32],
@@ -171,28 +423,18 @@ fn pass0_r4_time_half<S: Simd>(
     t3: &[f32],
     dst: &mut [f32],
 ) {
-    for ((((c0, c1), (c2, c3)), out),) in t0
+    for (((c0, c1), (c2, c3)), out) in t0
         .as_chunks::<8>()
         .0
         .iter()
-        .zip(t1.as_chunks::<8>().0.iter())
-        .zip(
-            t2.as_chunks::<8>()
-                .0
-                .iter()
-                .zip(t3.as_chunks::<8>().0.iter()),
-        )
-        .zip(dst.as_chunks_mut::<32>().0.iter_mut())
-        .map(|x| (x,))
+        .zip(t1.as_chunks::<8>().0)
+        .zip(t2.as_chunks::<8>().0.iter().zip(t3.as_chunks::<8>().0))
+        .zip(rows_mut::<4, 8>(dst))
     {
-        let (r0, i0) =
-            f32x4::from_slice(simd, &c0[..4]).deinterleave(f32x4::from_slice(simd, &c0[4..8]));
-        let (r1, i1) =
-            f32x4::from_slice(simd, &c1[..4]).deinterleave(f32x4::from_slice(simd, &c1[4..8]));
-        let (r2, i2) =
-            f32x4::from_slice(simd, &c2[..4]).deinterleave(f32x4::from_slice(simd, &c2[4..8]));
-        let (r3, i3) =
-            f32x4::from_slice(simd, &c3[..4]).deinterleave(f32x4::from_slice(simd, &c3[4..8]));
+        let (r0, i0) = ld_deinterleave(simd, c0);
+        let (r1, i1) = ld_deinterleave(simd, c1);
+        let (r2, i2) = ld_deinterleave(simd, c2);
+        let (r3, i3) = ld_deinterleave(simd, c3);
 
         let a0r = r0 + r2;
         let a0i = i0 + i2;
@@ -203,7 +445,7 @@ fn pass0_r4_time_half<S: Simd>(
         let a3r = r1 - r3;
         let a3i = i1 - i3;
 
-        store_4_pkts(
+        st_4pkts::<S, W>(
             [a0r + a2r, a1r + a3i, a0r - a2r, a1r - a3i],
             [a0i + a2i, a1i - a3r, a0i - a2i, a1i + a3r],
             out,
@@ -212,7 +454,7 @@ fn pass0_r4_time_half<S: Simd>(
 }
 
 #[inline(always)]
-fn stockham_r4_pass0_time_aosoa<S: Simd>(
+fn stockham_r4_pass0_time_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     time_in: &[f32],
     dst_lo: &mut [f32],
@@ -229,14 +471,20 @@ fn stockham_r4_pass0_time_aosoa<S: Simd>(
     let (t2_a, t2_b) = t2.split_at(hq2);
     let (t3_a, t3_b) = t3.split_at(hq2);
 
-    pass0_r4_time_half(simd, t0_a, t1_a, t2_a, t3_a, &mut dst_lo[..m]);
-    pass0_r4_time_half(simd, t0_b, t1_b, t2_b, t3_b, &mut dst_hi[..m]);
+    pass0_r4_time_half::<S, W>(simd, t0_a, t1_a, t2_a, t3_a, &mut dst_lo[..m]);
+    pass0_r4_time_half::<S, W>(simd, t0_b, t1_b, t2_b, t3_b, &mut dst_hi[..m]);
 }
 
-/// Pass 0 forward Stockham Radix-8 from interleaved `time_in[..2*m]` into AoSoA-4 `(dst_lo, dst_hi)`.
+#[inline(always)]
+fn ch8(t: &[f32]) -> &[[f32; 8]] {
+    t.as_chunks::<8>().0
+}
+
+/// Pass 0 forward Stockham Radix-8 from interleaved time samples into AoSoA-`W` packets
+/// (4-lane, see [`pass0_r4_time_half`]).
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn pass0_r8_time_half<S: Simd>(
+fn pass0_r8_time_half<S: Simd, const W: usize>(
     simd: S,
     t0: &[f32],
     t1: &[f32],
@@ -249,47 +497,21 @@ fn pass0_r8_time_half<S: Simd>(
     dst: &mut [f32],
 ) {
     let c = f32x4::splat(simd, FRAC_1_SQRT_2_F32);
-    for ((((c0, c1), (c2, c3)), ((c4, c5), (c6, c7))), out) in t0
-        .as_chunks::<8>()
-        .0
+    for ((((c0, c1), (c2, c3)), ((c4, c5), (c6, c7))), out) in ch8(t0)
         .iter()
-        .zip(t1.as_chunks::<8>().0.iter())
-        .zip(
-            t2.as_chunks::<8>()
-                .0
-                .iter()
-                .zip(t3.as_chunks::<8>().0.iter()),
-        )
-        .zip(
-            t4.as_chunks::<8>()
-                .0
-                .iter()
-                .zip(t5.as_chunks::<8>().0.iter())
-                .zip(
-                    t6.as_chunks::<8>()
-                        .0
-                        .iter()
-                        .zip(t7.as_chunks::<8>().0.iter()),
-                ),
-        )
-        .zip(dst.as_chunks_mut::<64>().0.iter_mut())
+        .zip(ch8(t1))
+        .zip(ch8(t2).iter().zip(ch8(t3)))
+        .zip(ch8(t4).iter().zip(ch8(t5)).zip(ch8(t6).iter().zip(ch8(t7))))
+        .zip(rows_mut::<4, 16>(dst))
     {
-        let (r0, i0) =
-            f32x4::from_slice(simd, &c0[..4]).deinterleave(f32x4::from_slice(simd, &c0[4..8]));
-        let (r1, i1) =
-            f32x4::from_slice(simd, &c1[..4]).deinterleave(f32x4::from_slice(simd, &c1[4..8]));
-        let (r2, i2) =
-            f32x4::from_slice(simd, &c2[..4]).deinterleave(f32x4::from_slice(simd, &c2[4..8]));
-        let (r3, i3) =
-            f32x4::from_slice(simd, &c3[..4]).deinterleave(f32x4::from_slice(simd, &c3[4..8]));
-        let (r4, i4) =
-            f32x4::from_slice(simd, &c4[..4]).deinterleave(f32x4::from_slice(simd, &c4[4..8]));
-        let (r5, i5) =
-            f32x4::from_slice(simd, &c5[..4]).deinterleave(f32x4::from_slice(simd, &c5[4..8]));
-        let (r6, i6) =
-            f32x4::from_slice(simd, &c6[..4]).deinterleave(f32x4::from_slice(simd, &c6[4..8]));
-        let (r7, i7) =
-            f32x4::from_slice(simd, &c7[..4]).deinterleave(f32x4::from_slice(simd, &c7[4..8]));
+        let (r0, i0) = ld_deinterleave(simd, c0);
+        let (r1, i1) = ld_deinterleave(simd, c1);
+        let (r2, i2) = ld_deinterleave(simd, c2);
+        let (r3, i3) = ld_deinterleave(simd, c3);
+        let (r4, i4) = ld_deinterleave(simd, c4);
+        let (r5, i5) = ld_deinterleave(simd, c5);
+        let (r6, i6) = ld_deinterleave(simd, c6);
+        let (r7, i7) = ld_deinterleave(simd, c7);
 
         let a0r = r0 + r4;
         let a0i = i0 + i4;
@@ -332,7 +554,7 @@ fn pass0_r8_time_half<S: Simd>(
         let t3r = (o3i - o3r) * c;
         let t3i = -(o3r + o3i) * c;
 
-        store_8_pkts(
+        st_8pkts::<S, W>(
             [
                 e0r + o0r,
                 e1r + t1r,
@@ -359,7 +581,7 @@ fn pass0_r8_time_half<S: Simd>(
 }
 
 #[inline(always)]
-fn stockham_r8_pass0_time_aosoa<S: Simd>(
+fn stockham_r8_pass0_time_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     time_in: &[f32],
     dst_lo: &mut [f32],
@@ -377,7 +599,7 @@ fn stockham_r8_pass0_time_aosoa<S: Simd>(
 
     if m == 32 {
         let mut tmp = [0.0f32; 64];
-        pass0_r8_time_half(simd, t0, t1, t2, t3, t4, t5, t6, t7, &mut tmp);
+        pass0_r8_time_half::<S, W>(simd, t0, t1, t2, t3, t4, t5, t6, t7, &mut tmp);
         dst_lo[..32].copy_from_slice(&tmp[..32]);
         dst_hi[..32].copy_from_slice(&tmp[32..64]);
         return;
@@ -393,7 +615,7 @@ fn stockham_r8_pass0_time_aosoa<S: Simd>(
     let (t6_a, t6_b) = t6.split_at(hq2);
     let (t7_a, t7_b) = t7.split_at(hq2);
 
-    pass0_r8_time_half(
+    pass0_r8_time_half::<S, W>(
         simd,
         t0_a,
         t1_a,
@@ -405,7 +627,7 @@ fn stockham_r8_pass0_time_aosoa<S: Simd>(
         t7_a,
         &mut dst_lo[..m],
     );
-    pass0_r8_time_half(
+    pass0_r8_time_half::<S, W>(
         simd,
         t0_b,
         t1_b,
@@ -419,9 +641,9 @@ fn stockham_r8_pass0_time_aosoa<S: Simd>(
     );
 }
 
-/// Pass 0 inverse Stockham Radix-4 on AoSoA-4 `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
+/// Pass 0 inverse Stockham Radix-4 on AoSoA-`W` `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
 #[inline(always)]
-fn pass0_r4_aosoa_inv_half<S: Simd>(
+fn pass0_r4_aosoa_inv_half<S: Simd, const W: usize>(
     simd: S,
     q0: &[f32],
     q1: &[f32],
@@ -429,44 +651,41 @@ fn pass0_r4_aosoa_inv_half<S: Simd>(
     q3: &[f32],
     dst: &mut [f32],
 ) {
-    for ((((p0, p1), (p2, p3)), out),) in q0
-        .as_chunks::<8>()
-        .0
+    for (((p0, p1), (p2, p3)), out) in rows::<W, 2>(q0)
         .iter()
-        .zip(q1.as_chunks::<8>().0.iter())
-        .zip(
-            q2.as_chunks::<8>()
-                .0
-                .iter()
-                .zip(q3.as_chunks::<8>().0.iter()),
-        )
-        .zip(dst.as_chunks_mut::<32>().0.iter_mut())
-        .map(|x| (x,))
+        .zip(rows::<W, 2>(q1).iter())
+        .zip(rows::<W, 2>(q2).iter().zip(rows::<W, 2>(q3).iter()))
+        .zip(rows_mut::<W, 8>(dst).iter_mut())
     {
-        let (r0, i0) = load_pkt(simd, p0);
-        let (r1, i1) = load_pkt(simd, p1);
-        let (r2, i2) = load_pkt(simd, p2);
-        let (r3, i3) = load_pkt(simd, p3);
+        for (h, out) in rows_mut::<4, 8>(out.as_flattened_mut())
+            .iter_mut()
+            .enumerate()
+        {
+            let (r0, i0) = ld_pkt4(simd, p0, h);
+            let (r1, i1) = ld_pkt4(simd, p1, h);
+            let (r2, i2) = ld_pkt4(simd, p2, h);
+            let (r3, i3) = ld_pkt4(simd, p3, h);
 
-        let a0r = r0 + r2;
-        let a0i = i0 + i2;
-        let a1r = r0 - r2;
-        let a1i = i0 - i2;
-        let a2r = r1 + r3;
-        let a2i = i1 + i3;
-        let a3r = r1 - r3;
-        let a3i = i1 - i3;
+            let a0r = r0 + r2;
+            let a0i = i0 + i2;
+            let a1r = r0 - r2;
+            let a1i = i0 - i2;
+            let a2r = r1 + r3;
+            let a2i = i1 + i3;
+            let a3r = r1 - r3;
+            let a3i = i1 - i3;
 
-        store_4_pkts(
-            [a0r + a2r, a1r - a3i, a0r - a2r, a1r + a3i],
-            [a0i + a2i, a1i + a3r, a0i - a2i, a1i - a3r],
-            out,
-        );
+            st_4pkts::<S, W>(
+                [a0r + a2r, a1r - a3i, a0r - a2r, a1r + a3i],
+                [a0i + a2i, a1i + a3r, a0i - a2i, a1i - a3r],
+                out,
+            );
+        }
     }
 }
 
 #[inline(always)]
-fn stockham_r4_pass0_aosoa_inv<S: Simd>(
+fn stockham_r4_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     src_lo: &[f32],
     src_hi: &[f32],
@@ -483,14 +702,14 @@ fn stockham_r4_pass0_aosoa_inv<S: Simd>(
     let (q2_a, q2_b) = q2s.split_at(hq2);
     let (q3_a, q3_b) = q3.split_at(hq2);
 
-    pass0_r4_aosoa_inv_half(simd, q0_a, q1_a, q2_a, q3_a, &mut dst_lo[..m]);
-    pass0_r4_aosoa_inv_half(simd, q0_b, q1_b, q2_b, q3_b, &mut dst_hi[..m]);
+    pass0_r4_aosoa_inv_half::<S, W>(simd, q0_a, q1_a, q2_a, q3_a, &mut dst_lo[..m]);
+    pass0_r4_aosoa_inv_half::<S, W>(simd, q0_b, q1_b, q2_b, q3_b, &mut dst_hi[..m]);
 }
 
-/// Pass 0 inverse Stockham Radix-8 on AoSoA-4 `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
+/// Pass 0 inverse Stockham Radix-8 on AoSoA-`W` `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn pass0_r8_aosoa_inv_half<S: Simd>(
+fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
     simd: S,
     s0: &[f32],
     s1: &[f32],
@@ -503,109 +722,101 @@ fn pass0_r8_aosoa_inv_half<S: Simd>(
     dst: &mut [f32],
 ) {
     let c = f32x4::splat(simd, FRAC_1_SQRT_2_F32);
-    for ((((p0, p1), (p2, p3)), ((p4, p5), (p6, p7))), out) in s0
-        .as_chunks::<8>()
-        .0
+    for ((((p0, p1), (p2, p3)), ((p4, p5), (p6, p7))), out) in rows::<W, 2>(s0)
         .iter()
-        .zip(s1.as_chunks::<8>().0.iter())
+        .zip(rows::<W, 2>(s1).iter())
+        .zip(rows::<W, 2>(s2).iter().zip(rows::<W, 2>(s3).iter()))
         .zip(
-            s2.as_chunks::<8>()
-                .0
+            rows::<W, 2>(s4)
                 .iter()
-                .zip(s3.as_chunks::<8>().0.iter()),
+                .zip(rows::<W, 2>(s5).iter())
+                .zip(rows::<W, 2>(s6).iter().zip(rows::<W, 2>(s7).iter())),
         )
-        .zip(
-            s4.as_chunks::<8>()
-                .0
-                .iter()
-                .zip(s5.as_chunks::<8>().0.iter())
-                .zip(
-                    s6.as_chunks::<8>()
-                        .0
-                        .iter()
-                        .zip(s7.as_chunks::<8>().0.iter()),
-                ),
-        )
-        .zip(dst.as_chunks_mut::<64>().0.iter_mut())
+        .zip(rows_mut::<W, 16>(dst).iter_mut())
     {
-        let (r0, i0) = load_pkt(simd, p0);
-        let (r1, i1) = load_pkt(simd, p1);
-        let (r2, i2) = load_pkt(simd, p2);
-        let (r3, i3) = load_pkt(simd, p3);
-        let (r4, i4) = load_pkt(simd, p4);
-        let (r5, i5) = load_pkt(simd, p5);
-        let (r6, i6) = load_pkt(simd, p6);
-        let (r7, i7) = load_pkt(simd, p7);
+        for (h, out) in rows_mut::<4, 16>(out.as_flattened_mut())
+            .iter_mut()
+            .enumerate()
+        {
+            let (r0, i0) = ld_pkt4(simd, p0, h);
+            let (r1, i1) = ld_pkt4(simd, p1, h);
+            let (r2, i2) = ld_pkt4(simd, p2, h);
+            let (r3, i3) = ld_pkt4(simd, p3, h);
+            let (r4, i4) = ld_pkt4(simd, p4, h);
+            let (r5, i5) = ld_pkt4(simd, p5, h);
+            let (r6, i6) = ld_pkt4(simd, p6, h);
+            let (r7, i7) = ld_pkt4(simd, p7, h);
 
-        let a0r = r0 + r4;
-        let a0i = i0 + i4;
-        let a1r = r0 - r4;
-        let a1i = i0 - i4;
-        let a2r = r2 + r6;
-        let a2i = i2 + i6;
-        let a3r = r2 - r6;
-        let a3i = i2 - i6;
-        let e0r = a0r + a2r;
-        let e0i = a0i + a2i;
-        let e2r = a0r - a2r;
-        let e2i = a0i - a2i;
-        let e1r = a1r - a3i;
-        let e1i = a1i + a3r;
-        let e3r = a1r + a3i;
-        let e3i = a1i - a3r;
+            let a0r = r0 + r4;
+            let a0i = i0 + i4;
+            let a1r = r0 - r4;
+            let a1i = i0 - i4;
+            let a2r = r2 + r6;
+            let a2i = i2 + i6;
+            let a3r = r2 - r6;
+            let a3i = i2 - i6;
+            let e0r = a0r + a2r;
+            let e0i = a0i + a2i;
+            let e2r = a0r - a2r;
+            let e2i = a0i - a2i;
+            let e1r = a1r - a3i;
+            let e1i = a1i + a3r;
+            let e3r = a1r + a3i;
+            let e3i = a1i - a3r;
 
-        let b0r = r1 + r5;
-        let b0i = i1 + i5;
-        let b1r = r1 - r5;
-        let b1i = i1 - i5;
-        let b2r = r3 + r7;
-        let b2i = i3 + i7;
-        let b3r = r3 - r7;
-        let b3i = i3 - i7;
-        let o0r = b0r + b2r;
-        let o0i = b0i + b2i;
-        let o2r = b0r - b2r;
-        let o2i = b0i - b2i;
-        let o1r = b1r - b3i;
-        let o1i = b1i + b3r;
-        let o3r = b1r + b3i;
-        let o3i = b1i - b3r;
+            let b0r = r1 + r5;
+            let b0i = i1 + i5;
+            let b1r = r1 - r5;
+            let b1i = i1 - i5;
+            let b2r = r3 + r7;
+            let b2i = i3 + i7;
+            let b3r = r3 - r7;
+            let b3i = i3 - i7;
+            let o0r = b0r + b2r;
+            let o0i = b0i + b2i;
+            let o2r = b0r - b2r;
+            let o2i = b0i - b2i;
+            let o1r = b1r - b3i;
+            let o1i = b1i + b3r;
+            let o3r = b1r + b3i;
+            let o3i = b1i - b3r;
 
-        let t1r = (o1r - o1i) * c;
-        let t1i = (o1r + o1i) * c;
-        let t2r = -o2i;
-        let t2i = o2r;
-        let t3r = -(o3r + o3i) * c;
-        let t3i = (o3r - o3i) * c;
+            let t1r = (o1r - o1i) * c;
+            let t1i = (o1r + o1i) * c;
+            let t2r = -o2i;
+            let t2i = o2r;
+            let t3r = -(o3r + o3i) * c;
+            let t3i = (o3r - o3i) * c;
 
-        store_8_pkts(
-            [
-                e0r + o0r,
-                e1r + t1r,
-                e2r + t2r,
-                e3r + t3r,
-                e0r - o0r,
-                e1r - t1r,
-                e2r - t2r,
-                e3r - t3r,
-            ],
-            [
-                e0i + o0i,
-                e1i + t1i,
-                e2i + t2i,
-                e3i + t3i,
-                e0i - o0i,
-                e1i - t1i,
-                e2i - t2i,
-                e3i - t3i,
-            ],
-            out,
-        );
+            st_8pkts::<S, W>(
+                [
+                    e0r + o0r,
+                    e1r + t1r,
+                    e2r + t2r,
+                    e3r + t3r,
+                    e0r - o0r,
+                    e1r - t1r,
+                    e2r - t2r,
+                    e3r - t3r,
+                ],
+                [
+                    e0i + o0i,
+                    e1i + t1i,
+                    e2i + t2i,
+                    e3i + t3i,
+                    e0i - o0i,
+                    e1i - t1i,
+                    e2i - t2i,
+                    e3i - t3i,
+                ],
+                out,
+            );
+        }
     }
 }
 
 #[inline(always)]
-fn stockham_r8_pass0_aosoa_inv<S: Simd>(
+fn stockham_r8_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     src_lo: &[f32],
     src_hi: &[f32],
@@ -623,7 +834,7 @@ fn stockham_r8_pass0_aosoa_inv<S: Simd>(
 
     if m == 32 {
         let mut tmp = [0.0f32; 64];
-        pass0_r8_aosoa_inv_half(simd, s0, s1, s2, s3, s4, s5, s6, s7, &mut tmp);
+        pass0_r8_aosoa_inv_half::<S, W>(simd, s0, s1, s2, s3, s4, s5, s6, s7, &mut tmp);
         dst_lo[..32].copy_from_slice(&tmp[..32]);
         dst_hi[..32].copy_from_slice(&tmp[32..64]);
         return;
@@ -639,7 +850,7 @@ fn stockham_r8_pass0_aosoa_inv<S: Simd>(
     let (s6_a, s6_b) = s6.split_at(hq2);
     let (s7_a, s7_b) = s7.split_at(hq2);
 
-    pass0_r8_aosoa_inv_half(
+    pass0_r8_aosoa_inv_half::<S, W>(
         simd,
         s0_a,
         s1_a,
@@ -651,7 +862,7 @@ fn stockham_r8_pass0_aosoa_inv<S: Simd>(
         s7_a,
         &mut dst_lo[..m],
     );
-    pass0_r8_aosoa_inv_half(
+    pass0_r8_aosoa_inv_half::<S, W>(
         simd,
         s0_b,
         s1_b,
@@ -665,79 +876,60 @@ fn stockham_r8_pass0_aosoa_inv<S: Simd>(
     );
 }
 
-/// Register-hoisted AoSoA-4 Stockham Radix-4 stage for `s == 4` (4 input streams + 1 output stream).
+/// Register-hoisted Stockham Radix-4 stage with one packet per block (`s == W`: AoSoA-4 `s == 4`,
+/// AoSoA-8 `s == 8`): 4 input streams + 1 contiguous 4-packet output stream.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn stage_s4_half_aosoa<S: Simd, const INVERSE: bool>(
+fn stage_hoist1_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
     q3: &[f32],
     dst: &mut [f32],
-    c1: f32x4<S>,
-    s1: f32x4<S>,
-    c2: f32x4<S>,
-    s2: f32x4<S>,
-    c3: f32x4<S>,
-    s3: f32x4<S>,
+    tw: [V; 6],
 ) {
-    for ((((p0, p1), (p2, p3)), out),) in q0
-        .as_chunks::<8>()
-        .0
+    let [c1, s1, c2, s2, c3, s3] = tw;
+    for (((p0, p1), (p2, p3)), out) in rows::<W, 2>(q0)
         .iter()
-        .zip(q1.as_chunks::<8>().0.iter())
-        .zip(
-            q2.as_chunks::<8>()
-                .0
-                .iter()
-                .zip(q3.as_chunks::<8>().0.iter()),
-        )
-        .zip(dst.as_chunks_mut::<32>().0.iter_mut())
-        .map(|x| (x,))
+        .zip(rows::<W, 2>(q1).iter())
+        .zip(rows::<W, 2>(q2).iter().zip(rows::<W, 2>(q3).iter()))
+        .zip(rows_mut::<W, 8>(dst).iter_mut())
     {
-        let (r0, i0) = load_pkt(simd, p0);
-        let (r1, i1) = load_pkt(simd, p1);
-        let (r2, i2) = load_pkt(simd, p2);
-        let (r3, i3) = load_pkt(simd, p3);
-        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly_f32x4!(
+        let (r0, i0) = V::ld_pkt(simd, p0);
+        let (r1, i1) = V::ld_pkt(simd, p1);
+        let (r2, i2) = V::ld_pkt(simd, p2);
+        let (r3, i3) = V::ld_pkt(simd, p3);
+        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2, c3, s3, INVERSE
         );
-        y0r.store_slice(&mut out[0..4]);
-        y0i.store_slice(&mut out[4..8]);
-        y1r.store_slice(&mut out[8..12]);
-        y1i.store_slice(&mut out[12..16]);
-        y2r.store_slice(&mut out[16..20]);
-        y2i.store_slice(&mut out[20..24]);
-        y3r.store_slice(&mut out[24..28]);
-        y3i.store_slice(&mut out[28..32]);
+        y0r.store_slice(&mut out[0]);
+        y0i.store_slice(&mut out[1]);
+        y1r.store_slice(&mut out[2]);
+        y1i.store_slice(&mut out[3]);
+        y2r.store_slice(&mut out[4]);
+        y2i.store_slice(&mut out[5]);
+        y3r.store_slice(&mut out[6]);
+        y3i.store_slice(&mut out[7]);
     }
 }
 
 /// Register-hoisted AoSoA-4 Stockham Radix-4 stage for `s == 8` (2 sequential passes: lo then hi).
-#[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn stage_s8_half_aosoa<S: Simd, const INVERSE: bool>(
+fn stage_s8_half_aosoa4<S: Simd, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
     q3: &[f32],
     dst: &mut [f32],
-    c1_lo: f32x4<S>,
-    s1_lo: f32x4<S>,
-    c2_lo: f32x4<S>,
-    s2_lo: f32x4<S>,
-    c3_lo: f32x4<S>,
-    s3_lo: f32x4<S>,
-    c1_hi: f32x4<S>,
-    s1_hi: f32x4<S>,
-    c2_hi: f32x4<S>,
-    s2_hi: f32x4<S>,
-    c3_hi: f32x4<S>,
-    s3_hi: f32x4<S>,
+    tw: [[f32x4<S>; 6]; 2],
 ) {
-    for ((((p0, p1), (p2, p3)), out),) in q0
+    let [
+        [c1_lo, s1_lo, c2_lo, s2_lo, c3_lo, s3_lo],
+        [c1_hi, s1_hi, c2_hi, s2_hi, c3_hi, s3_hi],
+    ] = tw;
+    for (((p0, p1), (p2, p3)), out) in q0
         .as_chunks::<16>()
         .0
         .iter()
@@ -749,9 +941,8 @@ fn stage_s8_half_aosoa<S: Simd, const INVERSE: bool>(
                 .zip(q3.as_chunks::<16>().0.iter()),
         )
         .zip(dst.as_chunks_mut::<64>().0.iter_mut())
-        .map(|x| (x,))
     {
-        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly_f32x4!(
+        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             f32x4::from_slice(simd, &p0[0..4]),
             f32x4::from_slice(simd, &p0[4..8]),
             f32x4::from_slice(simd, &p1[0..4]),
@@ -777,7 +968,7 @@ fn stage_s8_half_aosoa<S: Simd, const INVERSE: bool>(
         y3r.store_slice(&mut out[48..52]);
         y3i.store_slice(&mut out[52..56]);
     }
-    for ((((p0, p1), (p2, p3)), out),) in q0
+    for (((p0, p1), (p2, p3)), out) in q0
         .as_chunks::<16>()
         .0
         .iter()
@@ -789,9 +980,8 @@ fn stage_s8_half_aosoa<S: Simd, const INVERSE: bool>(
                 .zip(q3.as_chunks::<16>().0.iter()),
         )
         .zip(dst.as_chunks_mut::<64>().0.iter_mut())
-        .map(|x| (x,))
     {
-        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly_f32x4!(
+        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             f32x4::from_slice(simd, &p0[8..12]),
             f32x4::from_slice(simd, &p0[12..16]),
             f32x4::from_slice(simd, &p1[8..12]),
@@ -819,14 +1009,55 @@ fn stage_s8_half_aosoa<S: Simd, const INVERSE: bool>(
     }
 }
 
-/// Unified single-loop AoSoA-4 Stockham Radix-4 block (`0..s`) using precomputed `TW_R4_PKT`.
+/// AoSoA-8 Stockham Radix-4 stage for `s == 4` (half-packet blocks): lanes `0..4` are block `2p`
+/// and lanes `4..8` block `2p + 1` (`k = 0..4` each), so one 256-bit butterfly covers 2 blocks
+/// with duplicated twiddles; outputs are stored as 128-bit halves (0 `vperm2f128`).
+#[inline(always)]
+fn stage_s4_half_aosoa8<S: Simd, const INVERSE: bool>(
+    simd: S,
+    q0: &[f32],
+    q1: &[f32],
+    q2: &[f32],
+    q3: &[f32],
+    dst: &mut [f32],
+    tw: [f32x8<S>; 6],
+) {
+    let [c1, s1, c2, s2, c3, s3] = tw;
+    for (((p0, p1), (p2, p3)), out) in rows::<8, 2>(q0)
+        .iter()
+        .zip(rows::<8, 2>(q1).iter())
+        .zip(rows::<8, 2>(q2).iter().zip(rows::<8, 2>(q3).iter()))
+        .zip(rows_mut::<8, 8>(dst).iter_mut())
+    {
+        let (r0, i0) = f32x8::ld_pkt(simd, p0);
+        let (r1, i1) = f32x8::ld_pkt(simd, p1);
+        let (r2, i2) = f32x8::ld_pkt(simd, p2);
+        let (r3, i3) = f32x8::ld_pkt(simd, p3);
+        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
+            r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2, c3, s3, INVERSE
+        );
+        let [y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i] =
+            [y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i].map(|v| v.split());
+        // Block `2p` (low halves) -> packets 0-1; block `2p + 1` (high halves) -> packets 2-3.
+        st2(&mut out[0], y0r.0, y1r.0);
+        st2(&mut out[1], y0i.0, y1i.0);
+        st2(&mut out[2], y2r.0, y3r.0);
+        st2(&mut out[3], y2i.0, y3i.0);
+        st2(&mut out[4], y0r.1, y1r.1);
+        st2(&mut out[5], y0i.1, y1i.1);
+        st2(&mut out[6], y2r.1, y3r.1);
+        st2(&mut out[7], y2i.1, y3i.1);
+    }
+}
+
+/// Unified single-loop AoSoA-`W` Stockham Radix-4 block (`0..s`) using precomputed `TW_R4_PKT`.
 ///
 /// Only **9 active memory streams** (4 in + 4 out + 1 packed twiddle), **0 `W^3` synthesis**,
-/// **0 `fneg`**, **0 bounds checks**, and **0 stack spills**.
+/// **0 `fneg`**, **0 bounds checks**, and **0 stack spills** (`KB = 1`).
 #[cfg(not(feature = "compact-fft-rom"))]
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn stage_full_packed_aosoa<S: Simd, const INVERSE: bool>(
+fn stage_full_packed_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
     q1: &[f32],
@@ -836,48 +1067,40 @@ fn stage_full_packed_aosoa<S: Simd, const INVERSE: bool>(
     d1: &mut [f32],
     d2: &mut [f32],
     d3: &mut [f32],
-    tw: &[[f32; 24]],
+    tw: &[V::Tw],
 ) {
-    let s2 = tw.len() * 8;
-    let in_iter = q0[..s2]
-        .as_chunks::<8>()
-        .0
+    let s2 = tw.len() * 2 * W;
+    let in_iter = rows::<W, 2>(&q0[..s2])
         .iter()
-        .zip(q1[..s2].as_chunks::<8>().0.iter())
+        .zip(rows::<W, 2>(&q1[..s2]).iter())
         .zip(
-            q2[..s2]
-                .as_chunks::<8>()
-                .0
+            rows::<W, 2>(&q2[..s2])
                 .iter()
-                .zip(q3[..s2].as_chunks::<8>().0.iter()),
+                .zip(rows::<W, 2>(&q3[..s2]).iter()),
         );
-    let out_iter = d0[..s2]
-        .as_chunks_mut::<8>()
-        .0
+    let out_iter = rows_mut::<W, 2>(&mut d0[..s2])
         .iter_mut()
-        .zip(d1[..s2].as_chunks_mut::<8>().0.iter_mut())
+        .zip(rows_mut::<W, 2>(&mut d1[..s2]).iter_mut())
         .zip(
-            d2[..s2]
-                .as_chunks_mut::<8>()
-                .0
+            rows_mut::<W, 2>(&mut d2[..s2])
                 .iter_mut()
-                .zip(d3[..s2].as_chunks_mut::<8>().0.iter_mut()),
+                .zip(rows_mut::<W, 2>(&mut d3[..s2]).iter_mut()),
         );
 
     for ((((p0, p1), (p2, p3)), ((o0, o1), (o2, o3))), tw_p) in in_iter.zip(out_iter).zip(tw.iter())
     {
-        let (c1, s1, c2, s2v, c3, s3) = load_tw_r4_pkt(simd, tw_p);
-        let (r0, i0) = load_pkt(simd, p0);
-        let (r1, i1) = load_pkt(simd, p1);
-        let (r2, i2) = load_pkt(simd, p2);
-        let (r3, i3) = load_pkt(simd, p3);
-        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly_f32x4!(
+        let [c1, s1, c2, s2v, c3, s3] = V::ld_tw(simd, tw_p);
+        let (r0, i0) = V::ld_pkt(simd, p0);
+        let (r1, i1) = V::ld_pkt(simd, p1);
+        let (r2, i2) = V::ld_pkt(simd, p2);
+        let (r3, i3) = V::ld_pkt(simd, p3);
+        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2v, c3, s3, INVERSE
         );
-        store_pkt(y0r, y0i, o0);
-        store_pkt(y1r, y1i, o1);
-        store_pkt(y2r, y2i, o2);
-        store_pkt(y3r, y3i, o3);
+        y0r.st_pkt(y0i, o0);
+        y1r.st_pkt(y1i, o1);
+        y2r.st_pkt(y2i, o2);
+        y3r.st_pkt(y3i, o3);
     }
 }
 
@@ -885,7 +1108,13 @@ fn stage_full_packed_aosoa<S: Simd, const INVERSE: bool>(
 #[cfg(feature = "compact-fft-rom")]
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn stage_half_compact_aosoa<S: Simd, const SECOND_HALF: bool, const INVERSE: bool>(
+fn stage_half_compact_aosoa<
+    S: Simd,
+    V: AosoaVec<S, W>,
+    const W: usize,
+    const SECOND_HALF: bool,
+    const INVERSE: bool,
+>(
     simd: S,
     q0: &[f32],
     q1: &[f32],
@@ -899,59 +1128,106 @@ fn stage_half_compact_aosoa<S: Simd, const SECOND_HALF: bool, const INVERSE: boo
     h: usize,
 ) {
     let h2 = 2 * h;
-    let in_iter = q0[..h2]
-        .as_chunks::<8>()
-        .0
+    let in_iter = rows::<W, 2>(&q0[..h2])
         .iter()
-        .zip(q1[..h2].as_chunks::<8>().0.iter())
+        .zip(rows::<W, 2>(&q1[..h2]).iter())
         .zip(
-            q2[..h2]
-                .as_chunks::<8>()
-                .0
+            rows::<W, 2>(&q2[..h2])
                 .iter()
-                .zip(q3[..h2].as_chunks::<8>().0.iter()),
+                .zip(rows::<W, 2>(&q3[..h2]).iter()),
         );
-    let out_iter = d0[..h2]
-        .as_chunks_mut::<8>()
-        .0
+    let out_iter = rows_mut::<W, 2>(&mut d0[..h2])
         .iter_mut()
-        .zip(d1[..h2].as_chunks_mut::<8>().0.iter_mut())
+        .zip(rows_mut::<W, 2>(&mut d1[..h2]).iter_mut())
         .zip(
-            d2[..h2]
-                .as_chunks_mut::<8>()
-                .0
+            rows_mut::<W, 2>(&mut d2[..h2])
                 .iter_mut()
-                .zip(d3[..h2].as_chunks_mut::<8>().0.iter_mut()),
+                .zip(rows_mut::<W, 2>(&mut d3[..h2]).iter_mut()),
         );
 
     for (idx, (((p0, p1), (p2, p3)), ((o0, o1), (o2, o3)))) in in_iter.zip(out_iter).enumerate() {
-        let off = idx * 4;
-        let (c1, s1) = load_w1_f32x4(simd, s, if !SECOND_HALF { off } else { h + off });
-        let (c2_base, s2_base) = load_w1_f32x4(simd, h, off);
+        let off = idx * W;
+        let (c1, s1) = V::ld_w1(simd, s, if !SECOND_HALF { off } else { h + off });
+        let (c2_base, s2_base) = V::ld_w1(simd, h, off);
         let (c2, s2) = if !SECOND_HALF {
             (c2_base, s2_base)
         } else {
             (-s2_base, c2_base)
         };
-        let (c3, s3) = compute_w3_f32x4!(c1, s1, c2, s2);
+        let (c3, s3) = compute_w3!(c1, s1, c2, s2);
 
-        let (r0, i0) = load_pkt(simd, p0);
-        let (r1, i1) = load_pkt(simd, p1);
-        let (r2, i2) = load_pkt(simd, p2);
-        let (r3, i3) = load_pkt(simd, p3);
-        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly_f32x4!(
+        let (r0, i0) = V::ld_pkt(simd, p0);
+        let (r1, i1) = V::ld_pkt(simd, p1);
+        let (r2, i2) = V::ld_pkt(simd, p2);
+        let (r3, i3) = V::ld_pkt(simd, p3);
+        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2, c3, s3, INVERSE
         );
-        store_pkt(y0r, y0i, o0);
-        store_pkt(y1r, y1i, o1);
-        store_pkt(y2r, y2i, o2);
-        store_pkt(y3r, y3i, o3);
+        y0r.st_pkt(y0i, o0);
+        y1r.st_pkt(y1i, o1);
+        y2r.st_pkt(y2i, o2);
+        y3r.st_pkt(y3i, o3);
     }
 }
 
+/// One full block `k = 0..s` (`TW_R4_PKT`, or two compact-ROM halves).
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn stage_blocks_half_aosoa<S: Simd, const INVERSE: bool>(
+fn stage_block_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
+    simd: S,
+    q0: &[f32],
+    q1: &[f32],
+    q2: &[f32],
+    q3: &[f32],
+    d0: &mut [f32],
+    d1: &mut [f32],
+    d2: &mut [f32],
+    d3: &mut [f32],
+    s: usize,
+    tw: &[V::Tw],
+) {
+    #[cfg(not(feature = "compact-fft-rom"))]
+    {
+        let _ = s;
+        stage_full_packed_aosoa::<S, V, W, INVERSE>(simd, q0, q1, q2, q3, d0, d1, d2, d3, tw);
+    }
+
+    #[cfg(feature = "compact-fft-rom")]
+    {
+        let _ = tw;
+        let h = s / 2;
+        let (h2, s2) = (s, 2 * s);
+        stage_half_compact_aosoa::<S, V, W, false, INVERSE>(
+            simd,
+            &q0[..h2],
+            &q1[..h2],
+            &q2[..h2],
+            &q3[..h2],
+            &mut d0[..h2],
+            &mut d1[..h2],
+            &mut d2[..h2],
+            &mut d3[..h2],
+            s,
+            h,
+        );
+        stage_half_compact_aosoa::<S, V, W, true, INVERSE>(
+            simd,
+            &q0[h2..s2],
+            &q1[h2..s2],
+            &q2[h2..s2],
+            &q3[h2..s2],
+            &mut d0[h2..s2],
+            &mut d1[h2..s2],
+            &mut d2[h2..s2],
+            &mut d3[h2..s2],
+            s,
+            h,
+        );
+    }
+}
+
+#[inline(always)]
+fn stage_blocks_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
     simd: S,
     q0: &[f32],
     q1: &[f32],
@@ -961,60 +1237,24 @@ fn stage_blocks_half_aosoa<S: Simd, const INVERSE: bool>(
     s: usize,
 ) {
     let s2 = 2 * s;
-    #[cfg(not(feature = "compact-fft-rom"))]
-    let tw = tw_r4_pkts(s);
+    let tw = V::tw_pkts(s);
 
-    for ((((r0_k, r1_k), (r2_k, r3_k)), d_k),) in q0
+    for (((r0_k, r1_k), (r2_k, r3_k)), d_k) in q0
         .chunks_exact(s2)
         .zip(q1.chunks_exact(s2))
         .zip(q2.chunks_exact(s2).zip(q3.chunks_exact(s2)))
         .zip(dst.chunks_exact_mut(4 * s2))
-        .map(|x| (x,))
     {
         let (d0, rest) = d_k.split_at_mut(s2);
         let (d1, rest) = rest.split_at_mut(s2);
         let (d2, d3) = rest.split_at_mut(s2);
-
-        #[cfg(not(feature = "compact-fft-rom"))]
-        stage_full_packed_aosoa::<S, INVERSE>(simd, r0_k, r1_k, r2_k, r3_k, d0, d1, d2, d3, tw);
-
-        #[cfg(feature = "compact-fft-rom")]
-        {
-            let h = s / 2;
-            let h2 = s;
-            stage_half_compact_aosoa::<S, false, INVERSE>(
-                simd,
-                &r0_k[..h2],
-                &r1_k[..h2],
-                &r2_k[..h2],
-                &r3_k[..h2],
-                &mut d0[..h2],
-                &mut d1[..h2],
-                &mut d2[..h2],
-                &mut d3[..h2],
-                s,
-                h,
-            );
-            stage_half_compact_aosoa::<S, true, INVERSE>(
-                simd,
-                &r0_k[h2..s2],
-                &r1_k[h2..s2],
-                &r2_k[h2..s2],
-                &r3_k[h2..s2],
-                &mut d0[h2..s2],
-                &mut d1[h2..s2],
-                &mut d2[h2..s2],
-                &mut d3[h2..s2],
-                s,
-                h,
-            );
-        }
+        stage_block_aosoa::<S, V, W, INVERSE>(simd, r0_k, r1_k, r2_k, r3_k, d0, d1, d2, d3, s, tw);
     }
 }
 
-/// General AoSoA-4 Stockham Radix-4 stage (`s >= 4`) operating on `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
+/// General AoSoA-`W` Stockham Radix-4 stage (`s >= 4`) on `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
 #[inline(always)]
-fn stockham_r4_stage_aosoa<S: Simd, const INVERSE: bool>(
+fn stockham_r4_stage_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
     simd: S,
     src_lo: &[f32],
     src_hi: &[f32],
@@ -1026,47 +1266,24 @@ fn stockham_r4_stage_aosoa<S: Simd, const INVERSE: bool>(
     let q2 = m / 2;
     let (q0, q1) = src_lo[..m].split_at(q2);
     let (q2s, q3) = src_hi[..m].split_at(q2);
-    let num_blocks = m / (4 * s);
 
-    if num_blocks == 1 {
+    if m == 4 * s {
         let s2 = 2 * s;
         let (d0, d1) = dst_lo[..m].split_at_mut(s2);
         let (d2, d3) = dst_hi[..m].split_at_mut(s2);
-
-        #[cfg(not(feature = "compact-fft-rom"))]
-        stage_full_packed_aosoa::<S, INVERSE>(simd, q0, q1, q2s, q3, d0, d1, d2, d3, tw_r4_pkts(s));
-
-        #[cfg(feature = "compact-fft-rom")]
-        {
-            let h = s / 2;
-            let h2 = s;
-            stage_half_compact_aosoa::<S, false, INVERSE>(
-                simd,
-                &q0[..h2],
-                &q1[..h2],
-                &q2s[..h2],
-                &q3[..h2],
-                &mut d0[..h2],
-                &mut d1[..h2],
-                &mut d2[..h2],
-                &mut d3[..h2],
-                s,
-                h,
-            );
-            stage_half_compact_aosoa::<S, true, INVERSE>(
-                simd,
-                &q0[h2..s2],
-                &q1[h2..s2],
-                &q2s[h2..s2],
-                &q3[h2..s2],
-                &mut d0[h2..s2],
-                &mut d1[h2..s2],
-                &mut d2[h2..s2],
-                &mut d3[h2..s2],
-                s,
-                h,
-            );
-        }
+        stage_block_aosoa::<S, V, W, INVERSE>(
+            simd,
+            q0,
+            q1,
+            q2s,
+            q3,
+            d0,
+            d1,
+            d2,
+            d3,
+            s,
+            V::tw_pkts(s),
+        );
         return;
     }
 
@@ -1075,121 +1292,51 @@ fn stockham_r4_stage_aosoa<S: Simd, const INVERSE: bool>(
     let (q1_a, q1_b) = q1.split_at(hq2);
     let (q2_a, q2_b) = q2s.split_at(hq2);
     let (q3_a, q3_b) = q3.split_at(hq2);
+    let (dst_lo, dst_hi) = (&mut dst_lo[..m], &mut dst_hi[..m]);
 
-    if s == 4 {
-        let (c1, s1) = load_w1_f32x4(simd, 4, 0);
-        let sq = FRAC_1_SQRT_2_F32;
-        let c2 = f32x4::from_slice(simd, &[1.0f32, sq, 0.0, -sq]);
-        let s2 = f32x4::from_slice(simd, &[0.0f32, sq, 1.0, sq]);
-        let (c3, s3) = compute_w3_f32x4!(c1, s1, c2, s2);
-        stage_s4_half_aosoa::<S, INVERSE>(
-            simd,
-            q0_a,
-            q1_a,
-            q2_a,
-            q3_a,
-            &mut dst_lo[..m],
-            c1,
-            s1,
-            c2,
-            s2,
-            c3,
-            s3,
-        );
-        stage_s4_half_aosoa::<S, INVERSE>(
-            simd,
-            q0_b,
-            q1_b,
-            q2_b,
-            q3_b,
-            &mut dst_hi[..m],
-            c1,
-            s1,
-            c2,
-            s2,
-            c3,
-            s3,
-        );
-        return;
+    match (W, s) {
+        (4, 4) => {
+            let tw = tw_s4(simd);
+            stage_hoist1_half_aosoa::<S, f32x4<S>, 4, INVERSE>(
+                simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw,
+            );
+            stage_hoist1_half_aosoa::<S, f32x4<S>, 4, INVERSE>(
+                simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw,
+            );
+        }
+        (4, 8) => {
+            let tw = tw_s8(simd);
+            stage_s8_half_aosoa4::<S, INVERSE>(simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw);
+            stage_s8_half_aosoa4::<S, INVERSE>(simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw);
+        }
+        (8, 4) => {
+            let tw = tw_s4(simd).map(|v| v.combine(v));
+            stage_s4_half_aosoa8::<S, INVERSE>(simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw);
+            stage_s4_half_aosoa8::<S, INVERSE>(simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw);
+        }
+        (8, 8) => {
+            let [lo, hi] = tw_s8(simd);
+            let tw: [f32x8<S>; 6] = core::array::from_fn(|j| lo[j].combine(hi[j]));
+            stage_hoist1_half_aosoa::<S, f32x8<S>, 8, INVERSE>(
+                simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw,
+            );
+            stage_hoist1_half_aosoa::<S, f32x8<S>, 8, INVERSE>(
+                simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw,
+            );
+        }
+        _ => {
+            // Spill-free, unified `stage_blocks_half_aosoa` (`KB = 1`, 1 twiddle stream).
+            stage_blocks_half_aosoa::<S, V, W, INVERSE>(simd, q0_a, q1_a, q2_a, q3_a, dst_lo, s);
+            stage_blocks_half_aosoa::<S, V, W, INVERSE>(simd, q0_b, q1_b, q2_b, q3_b, dst_hi, s);
+        }
     }
-
-    if s == 8 {
-        #[cfg(not(feature = "compact-fft-rom"))]
-        let (
-            (c1_lo, s1_lo, c2_lo, s2_lo, c3_lo, s3_lo),
-            (c1_hi, s1_hi, c2_hi, s2_hi, c3_hi, s3_hi),
-        ) = {
-            let tw = tw_r4_pkts(8);
-            (load_tw_r4_pkt(simd, &tw[0]), load_tw_r4_pkt(simd, &tw[1]))
-        };
-        #[cfg(feature = "compact-fft-rom")]
-        let (
-            (c1_lo, s1_lo, c2_lo, s2_lo, c3_lo, s3_lo),
-            (c1_hi, s1_hi, c2_hi, s2_hi, c3_hi, s3_hi),
-        ) = {
-            let (c1_lo, s1_lo) = load_w1_f32x4(simd, 8, 0);
-            let (c1_hi, s1_hi) = load_w1_f32x4(simd, 8, 4);
-            let (c2_lo, s2_lo) = load_w1_f32x4(simd, 4, 0);
-            let (c2_hi, s2_hi) = (-s2_lo, c2_lo);
-            let (c3_lo, s3_lo) = compute_w3_f32x4!(c1_lo, s1_lo, c2_lo, s2_lo);
-            let (c3_hi, s3_hi) = compute_w3_f32x4!(c1_hi, s1_hi, c2_hi, s2_hi);
-            (
-                (c1_lo, s1_lo, c2_lo, s2_lo, c3_lo, s3_lo),
-                (c1_hi, s1_hi, c2_hi, s2_hi, c3_hi, s3_hi),
-            )
-        };
-        stage_s8_half_aosoa::<S, INVERSE>(
-            simd,
-            q0_a,
-            q1_a,
-            q2_a,
-            q3_a,
-            &mut dst_lo[..m],
-            c1_lo,
-            s1_lo,
-            c2_lo,
-            s2_lo,
-            c3_lo,
-            s3_lo,
-            c1_hi,
-            s1_hi,
-            c2_hi,
-            s2_hi,
-            c3_hi,
-            s3_hi,
-        );
-        stage_s8_half_aosoa::<S, INVERSE>(
-            simd,
-            q0_b,
-            q1_b,
-            q2_b,
-            q3_b,
-            &mut dst_hi[..m],
-            c1_lo,
-            s1_lo,
-            c2_lo,
-            s2_lo,
-            c3_lo,
-            s3_lo,
-            c1_hi,
-            s1_hi,
-            c2_hi,
-            s2_hi,
-            c3_hi,
-            s3_hi,
-        );
-        return;
-    }
-
-    // Spill-free, unified `stage_blocks_half_aosoa` (`stack = 0`, `4x ldp q + 3x ldp q + 4x stp q`)
-    stage_blocks_half_aosoa::<S, INVERSE>(simd, q0_a, q1_a, q2_a, q3_a, &mut dst_lo[..m], s);
-    stage_blocks_half_aosoa::<S, INVERSE>(simd, q0_b, q1_b, q2_b, q3_b, &mut dst_hi[..m], s);
 }
 
-/// Final inverse Stockham Radix-4 stage from AoSoA-4 `(src_lo, src_hi)` -> interleaved `time_out`.
+/// Final inverse Stockham Radix-4 stage from AoSoA-`W` `(src_lo, src_hi)` -> interleaved
+/// `time_out`.
 #[cfg(not(feature = "compact-fft-rom"))]
 #[inline(always)]
-fn stockham_r4_final_inv_interleave_aosoa<S: Simd>(
+fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     src_lo: &[f32],
     src_hi: &[f32],
@@ -1198,7 +1345,7 @@ fn stockham_r4_final_inv_interleave_aosoa<S: Simd>(
 ) {
     let s = m / 4;
     let s2 = 2 * s;
-    let tw = tw_r4_pkts(s);
+    let tw = V::tw_pkts(s);
 
     let (q0, q1) = src_lo[..m].split_at(s2);
     let (q2, q3) = src_hi[..m].split_at(s2);
@@ -1206,58 +1353,45 @@ fn stockham_r4_final_inv_interleave_aosoa<S: Simd>(
     let (o1, rest) = rest.split_at_mut(s2);
     let (o2, o3) = rest.split_at_mut(s2);
 
-    let in_iter = q0
-        .as_chunks::<8>()
-        .0
+    let in_iter = rows::<W, 2>(q0)
         .iter()
-        .zip(q1.as_chunks::<8>().0.iter())
-        .zip(
-            q2.as_chunks::<8>()
-                .0
-                .iter()
-                .zip(q3.as_chunks::<8>().0.iter()),
-        );
-    let out_iter = o0
-        .as_chunks_mut::<8>()
-        .0
+        .zip(rows::<W, 2>(q1).iter())
+        .zip(rows::<W, 2>(q2).iter().zip(rows::<W, 2>(q3).iter()));
+    let out_iter = rows_mut::<W, 2>(o0)
         .iter_mut()
-        .zip(o1.as_chunks_mut::<8>().0.iter_mut())
+        .zip(rows_mut::<W, 2>(o1).iter_mut())
         .zip(
-            o2.as_chunks_mut::<8>()
-                .0
+            rows_mut::<W, 2>(o2)
                 .iter_mut()
-                .zip(o3.as_chunks_mut::<8>().0.iter_mut()),
+                .zip(rows_mut::<W, 2>(o3).iter_mut()),
         );
 
     for ((((p0, p1), (p2, p3)), ((d0, d1), (d2, d3))), tw_p) in in_iter.zip(out_iter).zip(tw.iter())
     {
-        let (c1, s1, c2, s2v, c3, s3) = load_tw_r4_pkt(simd, tw_p);
-        let (r0, i0) = load_pkt(simd, p0);
-        let (r1, i1) = load_pkt(simd, p1);
-        let (r2, i2) = load_pkt(simd, p2);
-        let (r3, i3) = load_pkt(simd, p3);
-        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly_f32x4!(
+        let [c1, s1, c2, s2v, c3, s3] = V::ld_tw(simd, tw_p);
+        let (r0, i0) = V::ld_pkt(simd, p0);
+        let (r1, i1) = V::ld_pkt(simd, p1);
+        let (r2, i2) = V::ld_pkt(simd, p2);
+        let (r3, i3) = V::ld_pkt(simd, p3);
+        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2v, c3, s3, true
         );
-        let (l0, h0) = y0r.interleave(y0i);
-        let (l1, h1) = y1r.interleave(y1i);
-        let (l2, h2v) = y2r.interleave(y2i);
-        let (l3, h3) = y3r.interleave(y3i);
-        l0.store_slice(&mut d0[0..4]);
-        h0.store_slice(&mut d0[4..8]);
-        l1.store_slice(&mut d1[0..4]);
-        h1.store_slice(&mut d1[4..8]);
-        l2.store_slice(&mut d2[0..4]);
-        h2v.store_slice(&mut d2[4..8]);
-        l3.store_slice(&mut d3[0..4]);
-        h3.store_slice(&mut d3[4..8]);
+        V::st_interleave(y0r, y0i, d0);
+        V::st_interleave(y1r, y1i, d1);
+        V::st_interleave(y2r, y2i, d2);
+        V::st_interleave(y3r, y3i, d3);
     }
 }
 
 #[cfg(feature = "compact-fft-rom")]
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn final_inv_half_compact_aosoa<S: Simd, const SECOND_HALF: bool>(
+fn final_inv_half_compact_aosoa<
+    S: Simd,
+    V: AosoaVec<S, W>,
+    const W: usize,
+    const SECOND_HALF: bool,
+>(
     simd: S,
     q0: &[f32],
     q1: &[f32],
@@ -1271,66 +1405,50 @@ fn final_inv_half_compact_aosoa<S: Simd, const SECOND_HALF: bool>(
     h: usize,
 ) {
     let h2 = 2 * h;
-    let in_iter = q0[..h2]
-        .as_chunks::<8>()
-        .0
+    let in_iter = rows::<W, 2>(&q0[..h2])
         .iter()
-        .zip(q1[..h2].as_chunks::<8>().0.iter())
+        .zip(rows::<W, 2>(&q1[..h2]).iter())
         .zip(
-            q2[..h2]
-                .as_chunks::<8>()
-                .0
+            rows::<W, 2>(&q2[..h2])
                 .iter()
-                .zip(q3[..h2].as_chunks::<8>().0.iter()),
+                .zip(rows::<W, 2>(&q3[..h2]).iter()),
         );
-    let out_iter = o0[..h2]
-        .as_chunks_mut::<8>()
-        .0
+    let out_iter = rows_mut::<W, 2>(&mut o0[..h2])
         .iter_mut()
-        .zip(o1[..h2].as_chunks_mut::<8>().0.iter_mut())
+        .zip(rows_mut::<W, 2>(&mut o1[..h2]).iter_mut())
         .zip(
-            o2[..h2]
-                .as_chunks_mut::<8>()
-                .0
+            rows_mut::<W, 2>(&mut o2[..h2])
                 .iter_mut()
-                .zip(o3[..h2].as_chunks_mut::<8>().0.iter_mut()),
+                .zip(rows_mut::<W, 2>(&mut o3[..h2]).iter_mut()),
         );
 
     for (idx, (((p0, p1), (p2, p3)), ((d0, d1), (d2, d3)))) in in_iter.zip(out_iter).enumerate() {
-        let off = idx * 4;
-        let (c1, s1) = load_w1_f32x4(simd, s, if !SECOND_HALF { off } else { h + off });
-        let (c2_base, s2_base) = load_w1_f32x4(simd, h, off);
+        let off = idx * W;
+        let (c1, s1) = V::ld_w1(simd, s, if !SECOND_HALF { off } else { h + off });
+        let (c2_base, s2_base) = V::ld_w1(simd, h, off);
         let (c2, s2) = if !SECOND_HALF {
             (c2_base, s2_base)
         } else {
             (-s2_base, c2_base)
         };
-        let (c3, s3) = compute_w3_f32x4!(c1, s1, c2, s2);
+        let (c3, s3) = compute_w3!(c1, s1, c2, s2);
 
-        let (r0, i0) = load_pkt(simd, p0);
-        let (r1, i1) = load_pkt(simd, p1);
-        let (r2, i2) = load_pkt(simd, p2);
-        let (r3, i3) = load_pkt(simd, p3);
+        let (r0, i0) = V::ld_pkt(simd, p0);
+        let (r1, i1) = V::ld_pkt(simd, p1);
+        let (r2, i2) = V::ld_pkt(simd, p2);
+        let (r3, i3) = V::ld_pkt(simd, p3);
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) =
-            r4_bfly_f32x4!(r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2, c3, s3, true);
-        let (l0, h0) = y0r.interleave(y0i);
-        let (l1, h1) = y1r.interleave(y1i);
-        let (l2, h2v) = y2r.interleave(y2i);
-        let (l3, h3) = y3r.interleave(y3i);
-        l0.store_slice(&mut d0[0..4]);
-        h0.store_slice(&mut d0[4..8]);
-        l1.store_slice(&mut d1[0..4]);
-        h1.store_slice(&mut d1[4..8]);
-        l2.store_slice(&mut d2[0..4]);
-        h2v.store_slice(&mut d2[4..8]);
-        l3.store_slice(&mut d3[0..4]);
-        h3.store_slice(&mut d3[4..8]);
+            r4_bfly!(r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2, c3, s3, true);
+        V::st_interleave(y0r, y0i, d0);
+        V::st_interleave(y1r, y1i, d1);
+        V::st_interleave(y2r, y2i, d2);
+        V::st_interleave(y3r, y3i, d3);
     }
 }
 
 #[cfg(feature = "compact-fft-rom")]
 #[inline(always)]
-fn stockham_r4_final_inv_interleave_aosoa<S: Simd>(
+fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     src_lo: &[f32],
     src_hi: &[f32],
@@ -1353,7 +1471,7 @@ fn stockham_r4_final_inv_interleave_aosoa<S: Simd>(
     let (o2_a, o2_b) = o2.split_at_mut(h2);
     let (o3_a, o3_b) = o3.split_at_mut(h2);
 
-    final_inv_half_compact_aosoa::<S, false>(
+    final_inv_half_compact_aosoa::<S, V, W, false>(
         simd,
         &q0[..h2],
         &q1[..h2],
@@ -1366,7 +1484,7 @@ fn stockham_r4_final_inv_interleave_aosoa<S: Simd>(
         s,
         h,
     );
-    final_inv_half_compact_aosoa::<S, true>(
+    final_inv_half_compact_aosoa::<S, V, W, true>(
         simd,
         &q0[h2..s2],
         &q1[h2..s2],
@@ -1381,9 +1499,9 @@ fn stockham_r4_final_inv_interleave_aosoa<S: Simd>(
     );
 }
 
-/// R2C untangling directly from AoSoA-4 `(z_lo, z_hi)` into split-complex `(spec_re, spec_im)`.
+/// R2C untangling directly from AoSoA-`W` `(z_lo, z_hi)` into split-complex `(spec_re, spec_im)`.
 #[inline(always)]
-fn r2c_untangle_aosoa_simd<S: Simd>(
+fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     z_lo: &[f32],
     z_hi: &[f32],
@@ -1391,143 +1509,94 @@ fn r2c_untangle_aosoa_simd<S: Simd>(
     spec_im: &mut [f32],
     m: usize,
 ) {
-    let lo_pkts = z_lo[..m].as_chunks::<8>().0;
-    let hi_pkts = z_hi[..m].as_chunks::<8>().0;
+    let lo_pkts = rows::<W, 2>(&z_lo[..m]);
+    let hi_pkts = rows::<W, 2>(&z_hi[..m]);
     let np = lo_pkts.len();
     let half_m = m / 2;
 
-    spec_re[0] = lo_pkts[0][0] + lo_pkts[0][4];
+    spec_re[0] = lo_pkts[0][0][0] + lo_pkts[0][1][0];
     spec_im[0] = 0.0;
-    spec_re[m] = lo_pkts[0][0] - lo_pkts[0][4];
+    spec_re[m] = lo_pkts[0][0][0] - lo_pkts[0][1][0];
     spec_im[m] = 0.0;
 
-    spec_re[half_m] = hi_pkts[0][0];
-    spec_im[half_m] = -hi_pkts[0][4];
+    spec_re[half_m] = hi_pkts[0][0][0];
+    spec_im[half_m] = -hi_pkts[0][1][0];
 
-    let half_v4 = f32x4::splat(simd, 0.5);
+    let half_v = V::splat(simd, 0.5);
     let (sp_re_lo, sp_re_hi) = spec_re[..m].split_at_mut(half_m);
     let (sp_im_lo, sp_im_hi) = spec_im[..m].split_at_mut(half_m);
 
-    let (mut cur_re, mut cur_im) = load_pkt(simd, &lo_pkts[0]);
+    let (mut cur_re, mut cur_im) = V::ld_pkt(simd, &lo_pkts[0]);
+
+    let pairs = lo_pkts[1..].iter().zip(hi_pkts[1..].iter().rev()).zip(
+        sp_re_lo[1..]
+            .as_chunks_mut::<W>()
+            .0
+            .iter_mut()
+            .zip(sp_im_lo[1..].as_chunks_mut::<W>().0.iter_mut())
+            .zip(
+                sp_re_hi[W..]
+                    .as_chunks_mut::<W>()
+                    .0
+                    .iter_mut()
+                    .rev()
+                    .zip(sp_im_hi[W..].as_chunks_mut::<W>().0.iter_mut().rev()),
+            ),
+    );
 
     #[cfg(not(feature = "compact-fft-rom"))]
-    {
+    let tw_iter = {
         let (tw_c, tw_s) = tw_w1_slices(half_m);
-        for ((((nxt_p, hi_p), ((or_lo, oi_lo), (or_hi, oi_hi))), (wc_s, ws_s)),) in lo_pkts[1..]
+        tw_c[1..]
+            .as_chunks::<W>()
+            .0
             .iter()
-            .zip(hi_pkts[1..].iter().rev())
-            .zip(
-                sp_re_lo[1..]
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(sp_im_lo[1..].as_chunks_mut::<4>().0.iter_mut())
-                    .zip(
-                        sp_re_hi[4..]
-                            .as_chunks_mut::<4>()
-                            .0
-                            .iter_mut()
-                            .rev()
-                            .zip(sp_im_hi[4..].as_chunks_mut::<4>().0.iter_mut().rev()),
-                    ),
-            )
-            .zip(
-                tw_c[1..]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(tw_s[1..].as_chunks::<4>().0.iter()),
-            )
-            .map(|x| (x,))
-        {
-            let (nxt_re, nxt_im) = load_pkt(simd, nxt_p);
-            let a = cur_re.slide::<1>(nxt_re);
-            let b = cur_im.slide::<1>(nxt_im);
-            cur_re = nxt_re;
-            cur_im = nxt_im;
-
-            let (c_raw, d_raw) = load_pkt(simd, hi_p);
-            let c = c_raw.reverse();
-            let d = d_raw.reverse();
-
-            let a_re = half_v4 * (a + c);
-            let a_im = half_v4 * (b - d);
-            let b_re = half_v4 * (b + d);
-            let b_im = half_v4 * (c - a);
-
-            let wc = f32x4::from_slice(simd, wc_s);
-            let ws = f32x4::from_slice(simd, ws_s);
-            let wb_re = wc.mul_add(b_re, ws * b_im);
-            let wb_im = (-ws).mul_add(b_re, wc * b_im);
-
-            (a_re + wb_re).store_slice(or_lo);
-            (a_im + wb_im).store_slice(oi_lo);
-            (a_re - wb_re).reverse().store_slice(or_hi);
-            (wb_im - a_im).reverse().store_slice(oi_hi);
-        }
-    }
-
+            .zip(tw_s[1..].as_chunks::<W>().0.iter())
+    };
     #[cfg(feature = "compact-fft-rom")]
-    {
-        for (idx, ((nxt_p, hi_p), ((or_lo, oi_lo), (or_hi, oi_hi)))) in lo_pkts[1..]
-            .iter()
-            .zip(hi_pkts[1..].iter().rev())
-            .zip(
-                sp_re_lo[1..]
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(sp_im_lo[1..].as_chunks_mut::<4>().0.iter_mut())
-                    .zip(
-                        sp_re_hi[4..]
-                            .as_chunks_mut::<4>()
-                            .0
-                            .iter_mut()
-                            .rev()
-                            .zip(sp_im_hi[4..].as_chunks_mut::<4>().0.iter_mut().rev()),
-                    ),
-            )
-            .enumerate()
-        {
-            let k = 1 + idx * 4;
-            let (nxt_re, nxt_im) = load_pkt(simd, nxt_p);
-            let a = cur_re.slide::<1>(nxt_re);
-            let b = cur_im.slide::<1>(nxt_im);
-            cur_re = nxt_re;
-            cur_im = nxt_im;
+    let tw_iter = 0..;
 
-            let (c_raw, d_raw) = load_pkt(simd, hi_p);
-            let c = c_raw.reverse();
-            let d = d_raw.reverse();
+    for (((nxt_p, hi_p), ((or_lo, oi_lo), (or_hi, oi_hi))), tw) in pairs.zip(tw_iter) {
+        let (nxt_re, nxt_im) = V::ld_pkt(simd, nxt_p);
+        let a = cur_re.slide_next(nxt_re);
+        let b = cur_im.slide_next(nxt_im);
+        cur_re = nxt_re;
+        cur_im = nxt_im;
 
-            let a_re = half_v4 * (a + c);
-            let a_im = half_v4 * (b - d);
-            let b_re = half_v4 * (b + d);
-            let b_im = half_v4 * (c - a);
+        let (c_raw, d_raw) = V::ld_pkt(simd, hi_p);
+        let c = c_raw.reverse();
+        let d = d_raw.reverse();
 
-            let (wc, ws) = load_w1_f32x4(simd, half_m, k);
-            let wb_re = wc.mul_add(b_re, ws * b_im);
-            let wb_im = (-ws).mul_add(b_re, wc * b_im);
+        let a_re = half_v * (a + c);
+        let a_im = half_v * (b - d);
+        let b_re = half_v * (b + d);
+        let b_im = half_v * (c - a);
 
-            (a_re + wb_re).store_slice(or_lo);
-            (a_im + wb_im).store_slice(oi_lo);
-            (a_re - wb_re).reverse().store_slice(or_hi);
-            (wb_im - a_im).reverse().store_slice(oi_hi);
-        }
+        #[cfg(not(feature = "compact-fft-rom"))]
+        let (wc, ws) = (V::from_slice(simd, tw.0), V::from_slice(simd, tw.1));
+        #[cfg(feature = "compact-fft-rom")]
+        let (wc, ws) = V::ld_w1(simd, half_m, 1 + tw * W);
+        let wb_re = wc.mul_add(b_re, ws * b_im);
+        let wb_im = (-ws).mul_add(b_re, wc * b_im);
+
+        (a_re + wb_re).store_slice(or_lo);
+        (a_im + wb_im).store_slice(oi_lo);
+        (a_re - wb_re).reverse().store_slice(or_hi);
+        (wb_im - a_im).reverse().store_slice(oi_hi);
     }
 
     let last_lo = &lo_pkts[np - 1];
     let first_hi = &hi_pkts[0];
-    let base_k = half_m - 4;
-    for lane in 1..4 {
+    let base_k = half_m - W;
+    for lane in 1..W {
         let k = base_k + lane;
         let mk = m - k;
-        let hi_lane = 4 - lane;
+        let hi_lane = W - lane;
         let (a, b, c, d) = (
-            last_lo[lane],
-            last_lo[4 + lane],
-            first_hi[hi_lane],
-            first_hi[4 + hi_lane],
+            last_lo[0][lane],
+            last_lo[1][lane],
+            first_hi[0][hi_lane],
+            first_hi[1][hi_lane],
         );
         let a_re = 0.5 * (a + c);
         let a_im = 0.5 * (b - d);
@@ -1543,12 +1612,13 @@ fn r2c_untangle_aosoa_simd<S: Simd>(
     }
 }
 
-/// C2R preprocess from split-complex `(spec_re, spec_im)` directly into AoSoA-4 `(dst_lo, dst_hi)`.
+/// C2R preprocess from split-complex `(spec_re, spec_im)` directly into AoSoA-`W`
+/// `(dst_lo, dst_hi)`.
 ///
-/// Vectorizes the 1-lane carry shift with native `slide::<3>` (`ext #12` on NEON) + `stp q`,
+/// Vectorizes the 1-lane carry shift with native `slide` (`ext #12` on NEON) + `stp q`,
 /// eliminating scalar lane extraction inside the inner loop.
 #[inline(always)]
-fn c2r_preprocess_aosoa_simd<S: Simd>(
+fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     spec_re: &[f32],
     spec_im: &[f32],
@@ -1560,135 +1630,96 @@ fn c2r_preprocess_aosoa_simd<S: Simd>(
     let inv_m = 1.0 / (m as f32);
     let half_m = m / 2;
 
-    let lo_pkts = dst_lo[..m].as_chunks_mut::<8>().0;
-    let hi_pkts = dst_hi[..m].as_chunks_mut::<8>().0;
+    let lo_pkts = rows_mut::<W, 2>(&mut dst_lo[..m]);
+    let hi_pkts = rows_mut::<W, 2>(&mut dst_hi[..m]);
     let np = lo_pkts.len();
 
-    let dc_re = inv_n * (spec_re[0] + spec_re[m]);
-    let dc_im = inv_n * (spec_re[0] - spec_re[m]);
-    let mut prev_re = f32x4::from_slice(simd, &[0.0, 0.0, 0.0, dc_re]);
-    let mut prev_im = f32x4::from_slice(simd, &[0.0, 0.0, 0.0, dc_im]);
+    let mut carry = [0.0f32; W];
+    carry[W - 1] = inv_n * (spec_re[0] + spec_re[m]);
+    let mut prev_re = V::from_slice(simd, &carry);
+    carry[W - 1] = inv_n * (spec_re[0] - spec_re[m]);
+    let mut prev_im = V::from_slice(simd, &carry);
 
-    let inv_n_v4 = f32x4::splat(simd, inv_n);
+    let inv_n_v = V::splat(simd, inv_n);
     let sr_lo = &spec_re[1..half_m];
     let si_lo = &spec_im[1..half_m];
     let sr_hi = &spec_re[half_m + 1..m];
     let si_hi = &spec_im[half_m + 1..m];
 
+    let pairs = sr_lo
+        .as_chunks::<W>()
+        .0
+        .iter()
+        .zip(si_lo.as_chunks::<W>().0.iter())
+        .zip(
+            sr_hi
+                .as_rchunks::<W>()
+                .1
+                .iter()
+                .rev()
+                .zip(si_hi.as_rchunks::<W>().1.iter().rev()),
+        )
+        .zip(
+            lo_pkts[..np - 1]
+                .iter_mut()
+                .zip(hi_pkts[1..].iter_mut().rev()),
+        );
+
     #[cfg(not(feature = "compact-fft-rom"))]
-    {
+    let tw_iter = {
         let (tw_c, tw_s) = tw_w1_slices(half_m);
-        for (((((xr1_s, xi1_s), (xr2_s, xi2_s)), (lo_p, hi_p)), (wc_s, ws_s)),) in sr_lo
-            .as_chunks::<4>()
+        tw_c[1..]
+            .as_chunks::<W>()
             .0
             .iter()
-            .zip(si_lo.as_chunks::<4>().0.iter())
-            .zip(
-                sr_hi
-                    .as_rchunks::<4>()
-                    .1
-                    .iter()
-                    .rev()
-                    .zip(si_hi.as_rchunks::<4>().1.iter().rev()),
-            )
-            .zip(
-                lo_pkts[..np - 1]
-                    .iter_mut()
-                    .zip(hi_pkts[1..].iter_mut().rev()),
-            )
-            .zip(
-                tw_c[1..]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(tw_s[1..].as_chunks::<4>().0.iter()),
-            )
-            .map(|x| (x,))
-        {
-            let xr1 = f32x4::from_slice(simd, xr1_s);
-            let xi1 = f32x4::from_slice(simd, xi1_s);
-            let xr2 = f32x4::from_slice(simd, xr2_s).reverse();
-            let xi2 = f32x4::from_slice(simd, xi2_s).reverse();
-
-            let e_re = inv_n_v4 * (xr1 + xr2);
-            let e_im = inv_n_v4 * (xi1 - xi2);
-            let d_re = inv_n_v4 * (xr1 - xr2);
-            let d_im = inv_n_v4 * (xi1 + xi2);
-
-            let wc = f32x4::from_slice(simd, wc_s);
-            let ws = f32x4::from_slice(simd, ws_s);
-            let o_re = (-ws).mul_add(d_im, wc * d_re);
-            let o_im = wc.mul_add(d_im, ws * d_re);
-
-            let cur_re = e_re - o_im;
-            let cur_im = e_im + o_re;
-            store_pkt(prev_re.slide::<3>(cur_re), prev_im.slide::<3>(cur_im), lo_p);
-            prev_re = cur_re;
-            prev_im = cur_im;
-
-            store_pkt((e_re + o_im).reverse(), (o_re - e_im).reverse(), hi_p);
-        }
-    }
-
+            .zip(tw_s[1..].as_chunks::<W>().0.iter())
+    };
     #[cfg(feature = "compact-fft-rom")]
-    {
-        for (idx, (((xr1_s, xi1_s), (xr2_s, xi2_s)), (lo_p, hi_p))) in sr_lo
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(si_lo.as_chunks::<4>().0.iter())
-            .zip(
-                sr_hi
-                    .as_rchunks::<4>()
-                    .1
-                    .iter()
-                    .rev()
-                    .zip(si_hi.as_rchunks::<4>().1.iter().rev()),
-            )
-            .zip(
-                lo_pkts[..np - 1]
-                    .iter_mut()
-                    .zip(hi_pkts[1..].iter_mut().rev()),
-            )
-            .enumerate()
-        {
-            let k = 1 + idx * 4;
-            let xr1 = f32x4::from_slice(simd, xr1_s);
-            let xi1 = f32x4::from_slice(simd, xi1_s);
-            let xr2 = f32x4::from_slice(simd, xr2_s).reverse();
-            let xi2 = f32x4::from_slice(simd, xi2_s).reverse();
+    let tw_iter = 0..;
 
-            let e_re = inv_n_v4 * (xr1 + xr2);
-            let e_im = inv_n_v4 * (xi1 - xi2);
-            let d_re = inv_n_v4 * (xr1 - xr2);
-            let d_im = inv_n_v4 * (xi1 + xi2);
+    for ((((xr1_s, xi1_s), (xr2_s, xi2_s)), (lo_p, hi_p)), tw) in pairs.zip(tw_iter) {
+        let xr1 = V::from_slice(simd, xr1_s);
+        let xi1 = V::from_slice(simd, xi1_s);
+        let xr2 = V::from_slice(simd, xr2_s).reverse();
+        let xi2 = V::from_slice(simd, xi2_s).reverse();
 
-            let (wc, ws) = load_w1_f32x4(simd, half_m, k);
-            let o_re = (-ws).mul_add(d_im, wc * d_re);
-            let o_im = wc.mul_add(d_im, ws * d_re);
+        let e_re = inv_n_v * (xr1 + xr2);
+        let e_im = inv_n_v * (xi1 - xi2);
+        let d_re = inv_n_v * (xr1 - xr2);
+        let d_im = inv_n_v * (xi1 + xi2);
 
-            let cur_re = e_re - o_im;
-            let cur_im = e_im + o_re;
-            store_pkt(prev_re.slide::<3>(cur_re), prev_im.slide::<3>(cur_im), lo_p);
-            prev_re = cur_re;
-            prev_im = cur_im;
+        #[cfg(not(feature = "compact-fft-rom"))]
+        let (wc, ws) = (V::from_slice(simd, tw.0), V::from_slice(simd, tw.1));
+        #[cfg(feature = "compact-fft-rom")]
+        let (wc, ws) = V::ld_w1(simd, half_m, 1 + tw * W);
+        let o_re = (-ws).mul_add(d_im, wc * d_re);
+        let o_im = wc.mul_add(d_im, ws * d_re);
 
-            store_pkt((e_re + o_im).reverse(), (o_re - e_im).reverse(), hi_p);
-        }
+        let cur_re = e_re - o_im;
+        let cur_im = e_im + o_re;
+        prev_re
+            .slide_prev(cur_re)
+            .st_pkt(prev_im.slide_prev(cur_im), lo_p);
+        prev_re = cur_re;
+        prev_im = cur_im;
+
+        (e_re + o_im)
+            .reverse()
+            .st_pkt((o_re - e_im).reverse(), hi_p);
     }
 
     let last_lo = &mut lo_pkts[np - 1];
     let first_hi = &mut hi_pkts[0];
-    last_lo[0] = (*prev_re)[3];
-    last_lo[4] = (*prev_im)[3];
-    first_hi[0] = inv_m * spec_re[half_m];
-    first_hi[4] = -inv_m * spec_im[half_m];
+    last_lo[0][0] = prev_re[W - 1];
+    last_lo[1][0] = prev_im[W - 1];
+    first_hi[0][0] = inv_m * spec_re[half_m];
+    first_hi[1][0] = -inv_m * spec_im[half_m];
 
-    let base_k = half_m - 4;
-    for lane in 1..4 {
+    let base_k = half_m - W;
+    for lane in 1..W {
         let k = base_k + lane;
         let mk = m - k;
-        let hi_lane = 4 - lane;
+        let hi_lane = W - lane;
         let (xr1, xi1, xr2, xi2) = (spec_re[k], spec_im[k], spec_re[mk], spec_im[mk]);
         let e_re = inv_n * (xr1 + xr2);
         let e_im = inv_n * (xi1 - xi2);
@@ -1697,16 +1728,16 @@ fn c2r_preprocess_aosoa_simd<S: Simd>(
         let (wc, ws) = twiddle_w1_scalar(half_m, k);
         let o_re = wc * d_re - ws * d_im;
         let o_im = wc * d_im + ws * d_re;
-        last_lo[lane] = e_re - o_im;
-        last_lo[4 + lane] = e_im + o_re;
-        first_hi[hi_lane] = e_re + o_im;
-        first_hi[4 + hi_lane] = o_re - e_im;
+        last_lo[0][lane] = e_re - o_im;
+        last_lo[1][lane] = e_im + o_re;
+        first_hi[0][hi_lane] = e_re + o_im;
+        first_hi[1][hi_lane] = o_re - e_im;
     }
 }
 
-/// Complete AoSoA-4 forward real FFT (`time_in[..2*m]` -> split-complex `spec_re`, `spec_im`).
+/// Complete AoSoA-`W` forward real FFT (`time_in[..2*m]` -> split-complex `spec_re`, `spec_im`).
 #[inline(always)]
-pub(crate) fn rfft_forward_aosoa4<S: Simd>(
+fn rfft_forward_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     time_in: &[f32],
     spec_re: &mut [f32],
@@ -1730,27 +1761,28 @@ pub(crate) fn rfft_forward_aosoa4<S: Simd>(
         }
 
         let mut s = if first_is_r8 {
-            stockham_r8_pass0_time_aosoa(simd, time_in, cur_lo, cur_hi, m);
+            stockham_r8_pass0_time_aosoa::<S, V, W>(simd, time_in, cur_lo, cur_hi, m);
             8
         } else {
-            stockham_r4_pass0_time_aosoa(simd, time_in, cur_lo, cur_hi, m);
+            stockham_r4_pass0_time_aosoa::<S, V, W>(simd, time_in, cur_lo, cur_hi, m);
             4
         };
 
         while s < m {
-            stockham_r4_stage_aosoa::<S, false>(simd, cur_lo, cur_hi, nxt_lo, nxt_hi, m, s);
+            stockham_r4_stage_aosoa::<S, V, W, false>(simd, cur_lo, cur_hi, nxt_lo, nxt_hi, m, s);
             core::mem::swap(&mut cur_lo, &mut nxt_lo);
             core::mem::swap(&mut cur_hi, &mut nxt_hi);
             s <<= 2;
         }
     }
 
-    r2c_untangle_aosoa_simd(simd, sc_lo, sc_hi, spec_re, spec_im, m);
+    r2c_untangle_aosoa_simd::<S, V, W>(simd, sc_lo, sc_hi, spec_re, spec_im, m);
 }
 
-/// Complete AoSoA-4 normalized inverse real FFT (split-complex `spec_re`, `spec_im` -> `time_out`).
+/// Complete AoSoA-`W` normalized inverse real FFT (split-complex `spec_re`, `spec_im` ->
+/// `time_out`).
 #[inline(always)]
-pub(crate) fn rfft_inverse_aosoa4<S: Simd>(
+fn rfft_inverse_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
     simd: S,
     spec_re: &[f32],
     spec_im: &[f32],
@@ -1773,25 +1805,226 @@ pub(crate) fn rfft_inverse_aosoa4<S: Simd>(
             core::mem::swap(&mut cur_hi, &mut nxt_hi);
         }
 
-        c2r_preprocess_aosoa_simd(simd, spec_re, spec_im, cur_lo, cur_hi, m);
+        c2r_preprocess_aosoa_simd::<S, V, W>(simd, spec_re, spec_im, cur_lo, cur_hi, m);
 
         let mut s = if first_is_r8 {
-            stockham_r8_pass0_aosoa_inv(simd, cur_lo, cur_hi, nxt_lo, nxt_hi, m);
+            stockham_r8_pass0_aosoa_inv::<S, V, W>(simd, cur_lo, cur_hi, nxt_lo, nxt_hi, m);
             8
         } else {
-            stockham_r4_pass0_aosoa_inv(simd, cur_lo, cur_hi, nxt_lo, nxt_hi, m);
+            stockham_r4_pass0_aosoa_inv::<S, V, W>(simd, cur_lo, cur_hi, nxt_lo, nxt_hi, m);
             4
         };
         core::mem::swap(&mut cur_lo, &mut nxt_lo);
         core::mem::swap(&mut cur_hi, &mut nxt_hi);
 
         while s * 4 < m {
-            stockham_r4_stage_aosoa::<S, true>(simd, cur_lo, cur_hi, nxt_lo, nxt_hi, m, s);
+            stockham_r4_stage_aosoa::<S, V, W, true>(simd, cur_lo, cur_hi, nxt_lo, nxt_hi, m, s);
             core::mem::swap(&mut cur_lo, &mut nxt_lo);
             core::mem::swap(&mut cur_hi, &mut nxt_hi);
             s <<= 2;
         }
     }
 
-    stockham_r4_final_inv_interleave_aosoa(simd, sc_lo, sc_hi, time_out, m);
+    stockham_r4_final_inv_interleave_aosoa::<S, V, W>(simd, sc_lo, sc_hi, time_out, m);
+}
+
+/// AoSoA-4 forward real FFT (`f32x4`, `S::f32s::LEN == 4`).
+#[inline(always)]
+pub(crate) fn rfft_forward_aosoa4<S: Simd>(
+    simd: S,
+    time_in: &[f32],
+    spec_re: &mut [f32],
+    spec_im: &mut [f32],
+    scratch: &mut [f32],
+    m: usize,
+) {
+    rfft_forward_aosoa::<S, f32x4<S>, 4>(simd, time_in, spec_re, spec_im, scratch, m);
+}
+
+/// AoSoA-4 normalized inverse real FFT (`f32x4`, `S::f32s::LEN == 4`).
+#[inline(always)]
+pub(crate) fn rfft_inverse_aosoa4<S: Simd>(
+    simd: S,
+    spec_re: &[f32],
+    spec_im: &[f32],
+    time_out: &mut [f32],
+    scratch: &mut [f32],
+    m: usize,
+) {
+    rfft_inverse_aosoa::<S, f32x4<S>, 4>(simd, spec_re, spec_im, time_out, scratch, m);
+}
+
+/// AoSoA-8 forward real FFT (`f32x8`, `S::f32s::LEN == 8`, AVX2+FMA).
+#[inline(always)]
+pub(crate) fn rfft_forward_aosoa8<S: Simd>(
+    simd: S,
+    time_in: &[f32],
+    spec_re: &mut [f32],
+    spec_im: &mut [f32],
+    scratch: &mut [f32],
+    m: usize,
+) {
+    // shortcut: N = 64 (M = 32) R8 pass-0 streams hold 4 complex < W = 8 lanes, so it runs the
+    // W = 4 kernel at 128-bit; add a split-width R8 pass 0 if N = 64 matters on AVX2.
+    if m < 64 {
+        rfft_forward_aosoa4(simd, time_in, spec_re, spec_im, scratch, m);
+    } else {
+        rfft_forward_aosoa::<S, f32x8<S>, 8>(simd, time_in, spec_re, spec_im, scratch, m);
+    }
+}
+
+/// AoSoA-8 normalized inverse real FFT (`f32x8`, `S::f32s::LEN == 8`, AVX2+FMA).
+#[inline(always)]
+pub(crate) fn rfft_inverse_aosoa8<S: Simd>(
+    simd: S,
+    spec_re: &[f32],
+    spec_im: &[f32],
+    time_out: &mut [f32],
+    scratch: &mut [f32],
+    m: usize,
+) {
+    // shortcut: see `rfft_forward_aosoa8` (N = 64 runs AoSoA-4).
+    if m < 64 {
+        rfft_inverse_aosoa4(simd, spec_re, spec_im, time_out, scratch, m);
+    } else {
+        rfft_inverse_aosoa::<S, f32x8<S>, 8>(simd, spec_re, spec_im, time_out, scratch, m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Direct AoSoA-8 (`f32x8<S>`) verification on any host (NEON / fallback here, AVX2 on x86-64)
+    //! against an independent `f64` oracle, so the AVX2 path is never untested dead code.
+    extern crate std;
+
+    use super::{rfft_forward_aosoa8, rfft_inverse_aosoa8};
+    use core::f64::consts::PI;
+    use fearless_simd::{Fallback, Level, Simd, dispatch};
+    use std::{println, vec, vec::Vec};
+
+    /// Deterministic xorshift64 signal in `[-1, 1)`.
+    fn signal(n: usize, mut x: u64) -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                ((x >> 40) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0
+            })
+            .collect()
+    }
+
+    /// `f64` radix-2 DIT oracle (bins `0..=N/2`), cross-checked against direct DFT bins.
+    fn oracle(x: &[f32]) -> (Vec<f64>, Vec<f64>) {
+        let n = x.len();
+        let bits = n.trailing_zeros();
+        let mut re = vec![0.0f64; n];
+        let mut im = vec![0.0f64; n];
+        for (i, &v) in x.iter().enumerate() {
+            re[i.reverse_bits() >> (usize::BITS - bits)] = f64::from(v);
+        }
+        let mut half = 1;
+        while half < n {
+            let ang = -PI / half as f64;
+            for base in (0..n).step_by(2 * half) {
+                for j in 0..half {
+                    let (si, co) = (ang * j as f64).sin_cos();
+                    let (i0, i1) = (base + j, base + j + half);
+                    let tr = re[i1] * co - im[i1] * si;
+                    let ti = re[i1] * si + im[i1] * co;
+                    re[i1] = re[i0] - tr;
+                    im[i1] = im[i0] - ti;
+                    re[i0] += tr;
+                    im[i0] += ti;
+                }
+            }
+            half *= 2;
+        }
+        for k in [0, 1, n / 3, n / 2] {
+            let (mut dr, mut di) = (0.0f64, 0.0f64);
+            for (t, &v) in x.iter().enumerate() {
+                let a = -2.0 * PI * ((k * t) % n) as f64 / n as f64;
+                dr += f64::from(v) * a.cos();
+                di += f64::from(v) * a.sin();
+            }
+            assert!(
+                (re[k] - dr).abs() < 1e-9 && (im[k] - di).abs() < 1e-9,
+                "f64 oracle diverged from direct DFT at N={n} k={k}"
+            );
+        }
+        re.truncate(n / 2 + 1);
+        im.truncate(n / 2 + 1);
+        (re, im)
+    }
+
+    /// Returns `(min forward SNR, min inverse SNR, max Parseval error)` over `N = 64..=16384`.
+    fn check_w8<S: Simd>(simd: S) -> (f64, f64, f64) {
+        let (mut fwd_min, mut inv_min, mut parseval_max) = (f64::INFINITY, f64::INFINITY, 0.0f64);
+        for log2n in 6..=14 {
+            let n = 1usize << log2n;
+            let m = n / 2;
+            let x = signal(n, 0x9E37_79B9_7F4A_7C15 ^ n as u64);
+            let (xr, xi) = oracle(&x);
+
+            // NaN-poisoned outputs/scratch: any element the kernel fails to write breaks the SNR.
+            let mut sr = vec![f32::NAN; m + 1];
+            let mut si = vec![f32::NAN; m + 1];
+            let mut scratch = vec![f32::NAN; n];
+            rfft_forward_aosoa8(simd, &x, &mut sr, &mut si, &mut scratch, m);
+            assert!(si[0] == 0.0 && si[m] == 0.0, "N={n}: DC/Nyquist imag not 0");
+
+            let (mut sig, mut err, mut e_f) = (0.0f64, 0.0f64, 0.0f64);
+            for k in 0..=m {
+                let w = if k == 0 || k == m { 1.0 } else { 2.0 };
+                let (cr, ci) = (f64::from(sr[k]), f64::from(si[k]));
+                sig += w * (xr[k] * xr[k] + xi[k] * xi[k]);
+                err += w * ((cr - xr[k]).powi(2) + (ci - xi[k]).powi(2));
+                e_f += w * (cr * cr + ci * ci);
+            }
+            let snr_fwd = 10.0 * (sig / err).log10();
+            let e_t: f64 = x.iter().map(|&v| f64::from(v).powi(2)).sum();
+            let parseval = (e_f / n as f64 - e_t).abs() / e_t;
+            assert!(
+                snr_fwd > 120.0,
+                "N={n}: forward SNR {snr_fwd:.2} dB <= 120 dB"
+            );
+            assert!(
+                parseval < 1e-5,
+                "N={n}: Parseval error {parseval:e} >= 1e-5"
+            );
+
+            let spec_re: Vec<f32> = xr.iter().map(|&v| v as f32).collect();
+            let mut spec_im: Vec<f32> = xi.iter().map(|&v| v as f32).collect();
+            spec_im[0] = 0.0;
+            spec_im[m] = 0.0;
+            let mut y = vec![f32::NAN; n];
+            scratch.fill(f32::NAN);
+            rfft_inverse_aosoa8(simd, &spec_re, &spec_im, &mut y, &mut scratch, m);
+            let (mut sig, mut err) = (0.0f64, 0.0f64);
+            for (&a, &b) in x.iter().zip(&y) {
+                sig += f64::from(a).powi(2);
+                err += (f64::from(b) - f64::from(a)).powi(2);
+            }
+            let snr_inv = 10.0 * (sig / err).log10();
+            assert!(
+                snr_inv > 120.0,
+                "N={n}: inverse SNR {snr_inv:.2} dB <= 120 dB"
+            );
+
+            fwd_min = fwd_min.min(snr_fwd);
+            inv_min = inv_min.min(snr_inv);
+            parseval_max = parseval_max.max(parseval);
+        }
+        (fwd_min, inv_min, parseval_max)
+    }
+
+    #[test]
+    fn aosoa8_matches_f64_oracle_all_sizes() {
+        let fb = check_w8(Fallback::new());
+        let level = Level::try_detect().unwrap_or(Level::baseline());
+        let best = dispatch!(level, simd => check_w8(simd));
+        let rom = crate::SimdFft::rom_table_bytes();
+        println!("AoSoA-8 ROM {rom} B fallback (fwd_snr_min, inv_snr_min, parseval_max) = {fb:?}");
+        println!("AoSoA-8 {level:?} (fwd_snr_min, inv_snr_min, parseval_max) = {best:?}");
+    }
 }

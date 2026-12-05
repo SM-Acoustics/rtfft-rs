@@ -21,7 +21,9 @@
 use crate::backend::SimdBackend;
 use crate::error::FftError;
 use crate::fft::{FftBackend, FftSize};
-use crate::simd_fft_aosoa::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
+use crate::simd_fft_aosoa::{
+    rfft_forward_aosoa4, rfft_forward_aosoa8, rfft_inverse_aosoa4, rfft_inverse_aosoa8,
+};
 use crate::simd_fft_stockham::{
     stockham_r4_final_inv_interleave_scalar, stockham_r4_final_inv_interleave_simd,
     stockham_r4_pass0_split_inv_scalar, stockham_r4_pass0_split_inv_simd,
@@ -1578,6 +1580,10 @@ fn rfft_forward_simd_impl<S: Simd>(
         rfft_forward_aosoa4(simd, time_in, spec_re, spec_im, scratch, m);
         return;
     }
+    if S::f32s::LEN == 8 {
+        rfft_forward_aosoa8(simd, time_in, spec_re, spec_im, scratch, m);
+        return;
+    }
     let log2_m = m.trailing_zeros();
     let first_is_r8 = (log2_m & 1) == 1;
     let num_passes = (log2_m as usize) / 2;
@@ -1624,6 +1630,10 @@ fn rfft_inverse_simd_impl<S: Simd>(
     let m = size.half_len();
     if S::f32s::LEN == 4 {
         rfft_inverse_aosoa4(simd, spec_re, spec_im, time_out, scratch, m);
+        return;
+    }
+    if S::f32s::LEN == 8 {
+        rfft_inverse_aosoa8(simd, spec_re, spec_im, time_out, scratch, m);
         return;
     }
     let log2_m = m.trailing_zeros();
