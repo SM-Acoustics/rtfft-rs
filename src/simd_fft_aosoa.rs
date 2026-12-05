@@ -238,19 +238,6 @@ fn st_4pkts<S: Simd, const W: usize>(r: [f32x4<S>; 4], i: [f32x4<S>; 4], dst: &m
 fn st_8pkts<S: Simd, const W: usize>(r: [f32x4<S>; 8], i: [f32x4<S>; 8], dst: &mut [[f32; 4]; 16]) {
     let [r0, r1, r2, r3, r4, r5, r6, r7] = r;
     let [i0, i1, i2, i3, i4, i5, i6, i7] = i;
-    let a = transpose_4x4([r0, r1, r2, r3]);
-    let d = transpose_4x4([i4, i5, i6, i7]);
-    let (b, c) = if W == 4 {
-        (
-            transpose_4x4([i0, i1, i2, i3]),
-            transpose_4x4([r4, r5, r6, r7]),
-        )
-    } else {
-        (
-            transpose_4x4([r4, r5, r6, r7]),
-            transpose_4x4([i0, i1, i2, i3]),
-        )
-    };
     let [
         o0,
         o1,
@@ -269,22 +256,51 @@ fn st_8pkts<S: Simd, const W: usize>(r: [f32x4<S>; 8], i: [f32x4<S>; 8], dst: &m
         o14,
         o15,
     ] = dst;
-    a[0].store_slice(o0);
-    b[0].store_slice(o1);
-    c[0].store_slice(o2);
-    d[0].store_slice(o3);
-    a[1].store_slice(o4);
-    b[1].store_slice(o5);
-    c[1].store_slice(o6);
-    d[1].store_slice(o7);
-    a[2].store_slice(o8);
-    b[2].store_slice(o9);
-    c[2].store_slice(o10);
-    d[2].store_slice(o11);
-    a[3].store_slice(o12);
-    b[3].store_slice(o13);
-    c[3].store_slice(o14);
-    d[3].store_slice(o15);
+    // `r0..3 | i0..3` are transposed and stored before `r4..7 | i4..7` are touched, so only
+    // 8 outputs (not 16) are in flight during the shuffles (16 vector registers on x86).
+    let (lo, hi) = if W == 4 {
+        // Per `j`: `[r0..3 | i0..3]`, `[r4..7 | i4..7]`.
+        (
+            [o0, o1, o4, o5, o8, o9, o12, o13],
+            [o2, o3, o6, o7, o10, o11, o14, o15],
+        )
+    } else {
+        // Per `j`: `[r0..7 | i0..7]`.
+        (
+            [o0, o2, o4, o6, o8, o10, o12, o14],
+            [o1, o3, o5, o7, o9, o11, o13, o15],
+        )
+    };
+    let [a0, a1, a2, a3] = transpose_4x4([r0, r1, r2, r3]);
+    let [b0, b1, b2, b3] = transpose_4x4([i0, i1, i2, i3]);
+    st_8pkts_half(a0, b0, a1, b1, a2, b2, a3, b3, lo);
+    let [c0, c1, c2, c3] = transpose_4x4([r4, r5, r6, r7]);
+    let [d0, d1, d2, d3] = transpose_4x4([i4, i5, i6, i7]);
+    st_8pkts_half(c0, d0, c1, d1, c2, d2, c3, d3, hi);
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn st_8pkts_half<S: Simd>(
+    v0: f32x4<S>,
+    v1: f32x4<S>,
+    v2: f32x4<S>,
+    v3: f32x4<S>,
+    v4: f32x4<S>,
+    v5: f32x4<S>,
+    v6: f32x4<S>,
+    v7: f32x4<S>,
+    dst: [&mut [f32; 4]; 8],
+) {
+    let [d0, d1, d2, d3, d4, d5, d6, d7] = dst;
+    v0.store_slice(d0);
+    v1.store_slice(d1);
+    v2.store_slice(d2);
+    v3.store_slice(d3);
+    v4.store_slice(d4);
+    v5.store_slice(d5);
+    v6.store_slice(d6);
+    v7.store_slice(d7);
 }
 
 impl<S: Simd> AosoaVec<S, 4> for f32x4<S> {
@@ -529,19 +545,15 @@ fn pass0_r8_time_half<S: Simd, const W: usize>(
         .zip(ch8(t4).iter().zip(ch8(t5)).zip(ch8(t6).iter().zip(ch8(t7))))
         .zip(rows_mut::<4, 16>(dst))
     {
+        // Even DFT-4 completes before the odd inputs are loaded: x86 has 16 vector registers.
         let (r0, i0) = ld_deinterleave(simd, c0);
-        let (r1, i1) = ld_deinterleave(simd, c1);
-        let (r2, i2) = ld_deinterleave(simd, c2);
-        let (r3, i3) = ld_deinterleave(simd, c3);
         let (r4, i4) = ld_deinterleave(simd, c4);
-        let (r5, i5) = ld_deinterleave(simd, c5);
-        let (r6, i6) = ld_deinterleave(simd, c6);
-        let (r7, i7) = ld_deinterleave(simd, c7);
-
         let a0r = r0 + r4;
         let a0i = i0 + i4;
         let a1r = r0 - r4;
         let a1i = i0 - i4;
+        let (r2, i2) = ld_deinterleave(simd, c2);
+        let (r6, i6) = ld_deinterleave(simd, c6);
         let a2r = r2 + r6;
         let a2i = i2 + i6;
         let a3r = r2 - r6;
@@ -555,10 +567,14 @@ fn pass0_r8_time_half<S: Simd, const W: usize>(
         let e3r = a1r - a3i;
         let e3i = a1i + a3r;
 
+        let (r1, i1) = ld_deinterleave(simd, c1);
+        let (r5, i5) = ld_deinterleave(simd, c5);
         let b0r = r1 + r5;
         let b0i = i1 + i5;
         let b1r = r1 - r5;
         let b1i = i1 - i5;
+        let (r3, i3) = ld_deinterleave(simd, c3);
+        let (r7, i7) = ld_deinterleave(simd, c7);
         let b2r = r3 + r7;
         let b2i = i3 + i7;
         let b3r = r3 - r7;
@@ -762,19 +778,15 @@ fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
             .iter_mut()
             .enumerate()
         {
+            // Even DFT-4 completes before the odd inputs are loaded (see `pass0_r8_time_half`).
             let (r0, i0) = ld_pkt4(simd, p0, h);
-            let (r1, i1) = ld_pkt4(simd, p1, h);
-            let (r2, i2) = ld_pkt4(simd, p2, h);
-            let (r3, i3) = ld_pkt4(simd, p3, h);
             let (r4, i4) = ld_pkt4(simd, p4, h);
-            let (r5, i5) = ld_pkt4(simd, p5, h);
-            let (r6, i6) = ld_pkt4(simd, p6, h);
-            let (r7, i7) = ld_pkt4(simd, p7, h);
-
             let a0r = r0 + r4;
             let a0i = i0 + i4;
             let a1r = r0 - r4;
             let a1i = i0 - i4;
+            let (r2, i2) = ld_pkt4(simd, p2, h);
+            let (r6, i6) = ld_pkt4(simd, p6, h);
             let a2r = r2 + r6;
             let a2i = i2 + i6;
             let a3r = r2 - r6;
@@ -788,10 +800,14 @@ fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
             let e3r = a1r + a3i;
             let e3i = a1i - a3r;
 
+            let (r1, i1) = ld_pkt4(simd, p1, h);
+            let (r5, i5) = ld_pkt4(simd, p5, h);
             let b0r = r1 + r5;
             let b0i = i1 + i5;
             let b1r = r1 - r5;
             let b1i = i1 - i5;
+            let (r3, i3) = ld_pkt4(simd, p3, h);
+            let (r7, i7) = ld_pkt4(simd, p7, h);
             let b2r = r3 + r7;
             let b2i = i3 + i7;
             let b3r = r3 - r7;
