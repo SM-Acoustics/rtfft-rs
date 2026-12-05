@@ -24,7 +24,8 @@ pub(crate) const SIMD_FFT_ROM_BYTES: usize = (TW_QUARTER + 1) * core::mem::size_
 
 /// Exact ROM size in bytes of the `SimdFft` twiddle tables (`65,504 B`).
 #[cfg(not(feature = "compact-fft-rom"))]
-pub(crate) const SIMD_FFT_ROM_BYTES: usize = 2 * TW_W1_LEN * core::mem::size_of::<f32>();
+pub(crate) const SIMD_FFT_ROM_BYTES: usize =
+    (2 * TW_W1_LEN + 24 * TW_R4_PKT_LEN) * core::mem::size_of::<f32>();
 
 /// Exact `cos(pi/4) = sin(pi/4) = sqrt(2)/2`, IEEE 754 f64->f32 RNE (`0x3f3504f3`).
 pub(crate) const FRAC_1_SQRT_2_F32: f32 = f32::from_bits(0x3f35_04f3);
@@ -39,6 +40,16 @@ pub(crate) fn tw_w1_slices(stage_s: usize) -> (&'static [f32], &'static [f32]) {
         &TW_W1_COS[off..off + stage_s],
         &TW_W1_SIN[off..off + stage_s],
     )
+}
+
+/// Contiguous packed AoSoA-4 Radix-4 twiddle packets `[c1(4), s1(4), c2(4), s2(4), c3(4), s3(4)]`
+/// for stage `stage_s` (`stage_s` a power of two in `8..=2048`, length `stage_s / 4` packets).
+#[cfg(not(feature = "compact-fft-rom"))]
+#[inline(always)]
+pub(crate) fn tw_r4_pkts(stage_s: usize) -> &'static [[f32; 24]] {
+    let off = (stage_s - 8) / 4;
+    let len = stage_s / 4;
+    &TW_R4_PKT[off..off + len]
 }
 
 /// Scalar first-quadrant `(cos, sin)` lookup for `W_{4*stage_s}^k` (`k < stage_s`).
