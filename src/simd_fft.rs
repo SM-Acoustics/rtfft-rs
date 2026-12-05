@@ -10,9 +10,9 @@
 //!   the complex transform work compared to a full `N`-point complex IFFT.
 //! - Uses caller-provided external scratch (`N` floats = `re[0..M]` + `im[0..M]`),
 //!   avoiding large stack allocations on microcontrollers.
-//! - Uses precomputed `f64`-derived IEEE 754 RNE twiddle ROM (`65,504 B` contiguous
-//!   per-stage tables by default, or `16,388 B` single quarter-wave table under
-//!   `--features compact-fft-rom`).
+//! - Uses precomputed `f64`-derived IEEE 754 RNE twiddle ROM (`163,616 B` by default:
+//!   `65,504 B` contiguous per-stage tables + `98,112 B` packed Radix-4 `TW_R4_PKT` shared by
+//!   AoSoA-4/AoSoA-8; or `16,388 B` single quarter-wave table under `--features compact-fft-rom`).
 //! - All butterfly stages, R2C/C2R boundary untangling, and output interleaving use
 //!   safe `fearless_simd 1.3.0` vector operations (`#![forbid(unsafe_code)]`), with
 //!   clean scalar fallbacks when `SimdBackend::scalar()` is selected or on targets
@@ -62,8 +62,11 @@ impl SimdFft {
         self.backend
     }
 
-    /// Exact read-only twiddle table size in bytes (`65,504 B` contiguous per-stage ROM by
-    /// default; `16,388 B` single quarter-wave ROM under `compact-fft-rom`; `0 B` bit-reversal ROM).
+    /// Exact read-only twiddle table size in bytes, `0 B` bit-reversal ROM:
+    /// - default: `163,616 B` = `65,504 B` contiguous per-stage `W^1` tables + `98,112 B` packed
+    ///   Radix-4 `TW_R4_PKT` (`W^1, W^2, W^3`), shared by the AoSoA-4 (NEON/SSE4.2/WASM128) and
+    ///   AoSoA-8 (AVX2+FMA) kernels;
+    /// - `compact-fft-rom`: `16,388 B` single quarter-wave table (`4,097` `f32`).
     #[must_use]
     #[inline]
     pub const fn rom_table_bytes() -> usize {

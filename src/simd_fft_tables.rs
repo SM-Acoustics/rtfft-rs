@@ -5,11 +5,14 @@
 //! round-to-nearest-even (IEEE Std 754-1985 §4.1 and §5.3; see `build.rs`).
 //!
 //! Two ROM profiles are supported:
-//! - Default (`not(feature = "compact-fft-rom")`): contiguous per-stage first-quadrant cosine and
-//!   sine tables (`TW_W1_COS` and `TW_W1_SIN`, `8,188` `f32` values each = `65,504 B` total) for
-//!   stages `s = 4, 8, ..., 4096` (offset `s - 4`, length `s`, angle `2*pi*k / (4*s)`). Enables
-//!   unit-stride SIMD loads across Stockham Radix-4 passes, staged DIT passes, and R2C/C2R
-//!   untangling.
+//! - Default (`not(feature = "compact-fft-rom")`, `163,616 B` total):
+//!   - contiguous per-stage first-quadrant cosine and sine tables (`TW_W1_COS` and `TW_W1_SIN`,
+//!     `8,188` `f32` values each = `65,504 B`) for stages `s = 4, 8, ..., 4096` (offset `s - 4`,
+//!     length `s`, angle `2*pi*k / (4*s)`), enabling unit-stride SIMD loads across Stockham
+//!     Radix-4 passes, staged DIT passes, and R2C/C2R untangling;
+//!   - packed Radix-4 twiddles (`TW_R4_PKT`, `1,022` packets of `[c1, s1, c2, s2, c3, s3]` x 4
+//!     lanes = `98,112 B`) for stages `s = 8 ..= 2048`, shared by the AoSoA-4 and AoSoA-8
+//!     kernels (`+0 B` for AoSoA-8).
 //! - Compact (`feature = "compact-fft-rom"`): single quarter-wave cosine table (`TW_COS_Q`,
 //!   `4,097` `f32` values = `16,388 B` total) shared across `N = 64 ..= 16384` via power-of-two
 //!   striding, for Flash-constrained FPU microcontrollers.
@@ -18,14 +21,19 @@ use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
 
 include!(concat!(env!("OUT_DIR"), "/simd_fft_tables_gen.rs"));
 
-/// Exact ROM size in bytes of the `SimdFft` twiddle tables.
+/// Exact ROM size in bytes of the `SimdFft` twiddle tables (`16,388 B`).
 #[cfg(feature = "compact-fft-rom")]
 pub(crate) const SIMD_FFT_ROM_BYTES: usize = (TW_QUARTER + 1) * core::mem::size_of::<f32>();
+#[cfg(feature = "compact-fft-rom")]
+const _: () = assert!(SIMD_FFT_ROM_BYTES == 16_388);
 
-/// Exact ROM size in bytes of the `SimdFft` twiddle tables (`65,504 B`).
+/// Exact ROM size in bytes of the `SimdFft` twiddle tables (`65,504 B` W1 + `98,112 B`
+/// `TW_R4_PKT` = `163,616 B`).
 #[cfg(not(feature = "compact-fft-rom"))]
 pub(crate) const SIMD_FFT_ROM_BYTES: usize =
     (2 * TW_W1_LEN + 24 * TW_R4_PKT_LEN) * core::mem::size_of::<f32>();
+#[cfg(not(feature = "compact-fft-rom"))]
+const _: () = assert!(SIMD_FFT_ROM_BYTES == 163_616);
 
 /// Exact `cos(pi/4) = sin(pi/4) = sqrt(2)/2`, IEEE 754 f64->f32 RNE (`0x3f3504f3`).
 pub(crate) const FRAC_1_SQRT_2_F32: f32 = f32::from_bits(0x3f35_04f3);

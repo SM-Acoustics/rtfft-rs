@@ -15,7 +15,7 @@ Extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtco
 - **Competitive with C (`pffft`) and faster than `zldsp-fft-rs` & `microfft`**:
   - **x86_64 (AMD Ryzen 3 PRO 2300U, AVX2+FMA)**: `SimdFft` beats `NativeFft` (vendored `pffft v1.3.2` SSE1 via `FftBackend`) across **`N = 64 ..= 4096`** (up to **1.59×** faster at `N=64`, **1.25×** at `N=4096`), outperforms `zldsp-fft-rs` across **every** size (up to **1.68×** faster on `FftBackend` roundtrip / **1.95×** on single-direction RFFT), and reaches **3.83×** over `microfft`.
   - **ARM64 (Moto G53 5G / Snapdragon SM4350 Kryo 460 Gold `cpu7`, NEON)**: `SimdFft` matches or beats `NativeFft` (`pffft` NEON) at `N = 64..256` & `16384` (and stays within ~5–11% at `N = 512..8192`), beats `zldsp-fft-rs` by **25%–49%** (**1.25×–1.49×**) across `N = 128..16384`, and reaches **3.17×** over `microfft`.
-- **Auto-sort Stockham Radix-4 / Radix-8**: `N/2`-point complex split-complex (`SoA`) kernel with `f64`-derived IEEE-754 RNE twiddle ROM (`65,504 B` default for unit-stride SIMD loads, or `16,388 B` with `--features compact-fft-rom`).
+- **Auto-sort Stockham Radix-4 / Radix-8**: `N/2`-point complex split-complex (`SoA`) kernel with `f64`-derived IEEE-754 RNE twiddle ROM (`163,616 B` default = `65,504 B` per-stage tables + `98,112 B` packed Radix-4 `TW_R4_PKT` for the AoSoA-4/AoSoA-8 kernels, or `16,388 B` with `--features compact-fft-rom`).
 - **Zero-extra-RAM Time-Distributed Staged FFT**: `supports_staged_fft() == true` (`rfft_forward_step` / `rfft_inverse_step`) spreads large transforms across audio callbacks without extra scratch RAM.
 - **Opt-in Scalar Fallback**: `microfft` is **not** compiled by default; enable `--features microfft-fallback` only if you explicitly want `MicroFft`.
 
@@ -84,7 +84,7 @@ fft.rfft_inverse(size, &spec_re, &spec_im, &mut output, &mut scratch)?;
 | Feature | Default | Description |
 |---|---:|---|
 | `std` | No | Enables `SimdBackend::detect()` runtime CPU feature detection (`fearless_simd/std`). |
-| `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave twiddle table instead of the `65,504 B` contiguous per-stage ROM. |
+| `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave twiddle table instead of the default `163,616 B` ROM (per-stage tables + packed `TW_R4_PKT`). |
 | `microfft-fallback` | No | Opt-in scalar `MicroFft` backend (`microfft 0.6.0`). |
 
 ## License
