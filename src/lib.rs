@@ -33,6 +33,7 @@ pub mod fft;
 #[cfg(feature = "microfft-fallback")]
 pub mod microfft_backend;
 pub mod simd_fft;
+mod simd_fft_aosoa;
 mod simd_fft_stockham;
 mod simd_fft_tables;
 
