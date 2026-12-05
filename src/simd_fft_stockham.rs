@@ -404,10 +404,21 @@ pub(crate) fn stockham_r4_final_inv_interleave_scalar(
 // SIMD Stockham passes (`fearless_simd 1.3.0`, 100% safe Rust)
 // ------------------------------------------------------------------------------------------
 
+/// Computes `W^3 = W^1 * W^2` without `mul_sub`:
+/// `c3 = c1*c2 - s1*s2 = (-s1).mul_add(s2, c1*c2)` lowers to `fmul + fmls` on NEON
+/// (avoiding `fneg` on the accumulator) and `vmulps + vfnmadd231ps` on AVX2+FMA.
+macro_rules! compute_w3_vec {
+    ($c1:expr, $s1:expr, $c2:expr, $s2:expr) => {{
+        let c3 = (-$s1).mul_add($s2, $c1 * $c2);
+        let s3 = $c1.mul_add($s2, $s1 * $c2);
+        (c3, s3)
+    }};
+}
+
 /// Transposes 8 `f32x4` vectors `[y0..y7]` (4 groups x 8 outputs) and writes 32 contiguous floats
-/// `[y0[0]..y7[0], y0[1]..y7[1], y0[2]..y7[2], y0[3]..y7[3]]`.
+/// `[y0[0]..y7[0], y0[1]..y7[1], y0[2]..y7[2], y0[3]..y7[3]]` without bounds checks.
 #[inline(always)]
-fn store_eight_interleaved_f32x4<S: Simd>(y: [f32x4<S>; 8], dst: &mut [f32]) {
+fn store_eight_interleaved_f32x4<S: Simd>(y: [f32x4<S>; 8], dst: &mut [f32; 32]) {
     let a0 = y[0].zip_low(y[2]);
     let a1 = y[0].zip_high(y[2]);
     let b0 = y[1].zip_low(y[3]);
@@ -693,7 +704,8 @@ pub(crate) fn stockham_r8_pass0_time_simd<S: Simd>(
     }
 }
 
-/// Pass 0 inverse Stockham Radix-8 SIMD reading from split-complex `(src_re, src_im)`.
+/// Pass 0 inverse Stockham Radix-8 SIMD reading from split-complex `(src_re, src_im)`
+/// using `as_chunks` for bounds-check elision.
 #[inline(always)]
 pub(crate) fn stockham_r8_pass0_split_inv_simd<S: Simd>(
     simd: S,
@@ -721,26 +733,83 @@ pub(crate) fn stockham_r8_pass0_split_inv_simd<S: Simd>(
     let (si6, si7) = rest.split_at(q);
 
     let c = f32x4::splat(simd, FRAC_1_SQRT_2_F32);
-    let blocks = m / 32;
-    for b in 0..blocks {
-        let off = b * 4;
-        let r0 = f32x4::from_slice(simd, &sr0[off..off + 4]);
-        let r1 = f32x4::from_slice(simd, &sr1[off..off + 4]);
-        let r2 = f32x4::from_slice(simd, &sr2[off..off + 4]);
-        let r3 = f32x4::from_slice(simd, &sr3[off..off + 4]);
-        let r4 = f32x4::from_slice(simd, &sr4[off..off + 4]);
-        let r5 = f32x4::from_slice(simd, &sr5[off..off + 4]);
-        let r6 = f32x4::from_slice(simd, &sr6[off..off + 4]);
-        let r7 = f32x4::from_slice(simd, &sr7[off..off + 4]);
+    let r_iter = sr0
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(sr1.as_chunks::<4>().0.iter())
+        .zip(
+            sr2.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(sr3.as_chunks::<4>().0.iter()),
+        )
+        .zip(
+            sr4.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(sr5.as_chunks::<4>().0.iter())
+                .zip(
+                    sr6.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(sr7.as_chunks::<4>().0.iter()),
+                ),
+        );
+    let i_iter = si0
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(si1.as_chunks::<4>().0.iter())
+        .zip(
+            si2.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(si3.as_chunks::<4>().0.iter()),
+        )
+        .zip(
+            si4.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(si5.as_chunks::<4>().0.iter())
+                .zip(
+                    si6.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(si7.as_chunks::<4>().0.iter()),
+                ),
+        );
+    let d_iter = dst_re[..m]
+        .as_chunks_mut::<32>()
+        .0
+        .iter_mut()
+        .zip(dst_im[..m].as_chunks_mut::<32>().0.iter_mut());
 
-        let i0 = f32x4::from_slice(simd, &si0[off..off + 4]);
-        let i1 = f32x4::from_slice(simd, &si1[off..off + 4]);
-        let i2 = f32x4::from_slice(simd, &si2[off..off + 4]);
-        let i3 = f32x4::from_slice(simd, &si3[off..off + 4]);
-        let i4 = f32x4::from_slice(simd, &si4[off..off + 4]);
-        let i5 = f32x4::from_slice(simd, &si5[off..off + 4]);
-        let i6 = f32x4::from_slice(simd, &si6[off..off + 4]);
-        let i7 = f32x4::from_slice(simd, &si7[off..off + 4]);
+    for (
+        (
+            (((r0_s, r1_s), (r2_s, r3_s)), ((r4_s, r5_s), (r6_s, r7_s))),
+            (((i0_s, i1_s), (i2_s, i3_s)), ((i4_s, i5_s), (i6_s, i7_s))),
+        ),
+        (dr, di),
+    ) in r_iter.zip(i_iter).zip(d_iter)
+    {
+        let r0 = f32x4::from_slice(simd, r0_s);
+        let r1 = f32x4::from_slice(simd, r1_s);
+        let r2 = f32x4::from_slice(simd, r2_s);
+        let r3 = f32x4::from_slice(simd, r3_s);
+        let r4 = f32x4::from_slice(simd, r4_s);
+        let r5 = f32x4::from_slice(simd, r5_s);
+        let r6 = f32x4::from_slice(simd, r6_s);
+        let r7 = f32x4::from_slice(simd, r7_s);
+
+        let i0 = f32x4::from_slice(simd, i0_s);
+        let i1 = f32x4::from_slice(simd, i1_s);
+        let i2 = f32x4::from_slice(simd, i2_s);
+        let i3 = f32x4::from_slice(simd, i3_s);
+        let i4 = f32x4::from_slice(simd, i4_s);
+        let i5 = f32x4::from_slice(simd, i5_s);
+        let i6 = f32x4::from_slice(simd, i6_s);
+        let i7 = f32x4::from_slice(simd, i7_s);
 
         let a0r = r0 + r4;
         let a0i = i0 + i4;
@@ -783,7 +852,6 @@ pub(crate) fn stockham_r8_pass0_split_inv_simd<S: Simd>(
         let t3r = -(o3r + o3i) * c;
         let t3i = (o3r - o3i) * c;
 
-        let out_off = b * 32;
         store_eight_interleaved_f32x4(
             [
                 e0r + o0r,
@@ -795,7 +863,7 @@ pub(crate) fn stockham_r8_pass0_split_inv_simd<S: Simd>(
                 e2r - t2r,
                 e3r - t3r,
             ],
-            &mut dst_re[out_off..out_off + 32],
+            dr,
         );
         store_eight_interleaved_f32x4(
             [
@@ -808,31 +876,35 @@ pub(crate) fn stockham_r8_pass0_split_inv_simd<S: Simd>(
                 e2i - t2i,
                 e3i - t3i,
             ],
-            &mut dst_im[out_off..out_off + 32],
+            di,
         );
     }
 }
 
 /// Helper: executes one SIMD Radix-4 butterfly on `(x0..x3)` with precomputed `(c1,s1,c2,s2,c3,s3)`.
+///
+/// Uses `(-a).mul_add(b, acc)` instead of `mul_sub` so LLVM lowers directly to native
+/// `fmls` on AArch64 NEON (4 instructions per complex multiply, zero `fneg`) and
+/// `vfnmadd231ps` on x86_64 AVX2+FMA.
 macro_rules! radix4_butterfly_vec {
     ($a0r:expr, $a0i:expr, $x1r:expr, $x1i:expr, $x2r:expr, $x2i:expr, $x3r:expr, $x3i:expr,
      $c1:expr, $s1:expr, $c2:expr, $s2:expr, $c3:expr, $s3:expr, $inverse:expr) => {{
         let (a1r, a1i, a2r, a2i, a3r, a3i) = if !$inverse {
             (
                 $x1r.mul_add($c1, $x1i * $s1),
-                $x1i.mul_sub($c1, $x1r * $s1),
+                (-$x1r).mul_add($s1, $x1i * $c1),
                 $x2r.mul_add($c2, $x2i * $s2),
-                $x2i.mul_sub($c2, $x2r * $s2),
+                (-$x2r).mul_add($s2, $x2i * $c2),
                 $x3r.mul_add($c3, $x3i * $s3),
-                $x3i.mul_sub($c3, $x3r * $s3),
+                (-$x3r).mul_add($s3, $x3i * $c3),
             )
         } else {
             (
-                $x1r.mul_sub($c1, $x1i * $s1),
+                (-$x1i).mul_add($s1, $x1r * $c1),
                 $x1r.mul_add($s1, $x1i * $c1),
-                $x2r.mul_sub($c2, $x2i * $s2),
+                (-$x2i).mul_add($s2, $x2r * $c2),
                 $x2r.mul_add($s2, $x2i * $c2),
-                $x3r.mul_sub($c3, $x3i * $s3),
+                (-$x3i).mul_add($s3, $x3r * $c3),
                 $x3r.mul_add($s3, $x3i * $c3),
             )
         };
@@ -872,22 +944,20 @@ macro_rules! radix4_butterfly_vec {
 
 /// Register-hoisted Stockham Radix-4 stage for `s == 4` (zero twiddle loads in loop).
 #[inline(always)]
-fn stockham_r4_s4_simd<S: Simd>(
+fn stockham_r4_s4_simd<S: Simd, const INVERSE: bool>(
     simd: S,
     src_re: &[f32],
     src_im: &[f32],
     dst_re: &mut [f32],
     dst_im: &mut [f32],
     m: usize,
-    inverse: bool,
 ) {
     let qs = m / 4;
     let (c1, s1) = load_w1_f32x4(simd, 4, 0);
     let sq = FRAC_1_SQRT_2_F32;
     let c2 = f32x4::from_slice(simd, &[1.0f32, sq, 0.0, -sq]);
     let s2 = f32x4::from_slice(simd, &[0.0f32, sq, 1.0, sq]);
-    let c3 = c1.mul_sub(c2, s1 * s2);
-    let s3 = c1.mul_add(s2, s1 * c2);
+    let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
 
     let (sr0, rest) = src_re[..m].split_at(qs);
     let (sr1, rest) = rest.split_at(qs);
@@ -942,7 +1012,7 @@ fn stockham_r4_s4_simd<S: Simd>(
             s2,
             c3,
             s3,
-            inverse
+            INVERSE
         );
         y0r.store_slice(&mut dr_k[0..4]);
         y1r.store_slice(&mut dr_k[4..8]);
@@ -955,16 +1025,19 @@ fn stockham_r4_s4_simd<S: Simd>(
     }
 }
 
-/// Register-hoisted Stockham Radix-4 stage for `s == 8` (1 `f32x8` on AVX2/AVX-512, 2 `f32x4` on 4-lane).
+/// Register-hoisted Stockham Radix-4 stage for `s == 8`.
+///
+/// On 8/16-lane targets (AVX2/AVX-512), uses a single `f32x8` butterfly per block.
+/// On 4-lane targets (NEON/SSE/WASM), processes tiles of 4 blocks (`lo` half then `hi` half)
+/// when `q >= 4` so only 6 twiddle vectors stay live at once, eliminating NEON register spills.
 #[inline(always)]
-fn stockham_r4_s8_simd<S: Simd>(
+fn stockham_r4_s8_simd<S: Simd, const INVERSE: bool>(
     simd: S,
     src_re: &[f32],
     src_im: &[f32],
     dst_re: &mut [f32],
     dst_im: &mut [f32],
     m: usize,
-    inverse: bool,
 ) {
     let qs = m / 4;
     let (c1_lo, s1_lo) = load_w1_f32x4(simd, 8, 0);
@@ -985,8 +1058,7 @@ fn stockham_r4_s8_simd<S: Simd>(
         let s1 = s1_lo.combine(s1_hi);
         let c2 = c2_lo.combine(c2_hi);
         let s2 = s2_lo.combine(s2_hi);
-        let c3 = c1.mul_sub(c2, s1 * s2);
-        let s3 = c1.mul_add(s2, s1 * c2);
+        let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
 
         for ((((r0_k, r1_k), (r2_k, r3_k)), ((i0_k, i1_k), (i2_k, i3_k))), (dr_k, di_k)) in sr0
             .as_chunks::<8>()
@@ -1034,7 +1106,7 @@ fn stockham_r4_s8_simd<S: Simd>(
                 s2,
                 c3,
                 s3,
-                inverse
+                INVERSE
             );
             y0r.store_slice(&mut dr_k[0..8]);
             y1r.store_slice(&mut dr_k[8..16]);
@@ -1048,100 +1120,259 @@ fn stockham_r4_s8_simd<S: Simd>(
         return;
     }
 
-    let c3_lo = c1_lo.mul_sub(c2_lo, s1_lo * s2_lo);
-    let s3_lo = c1_lo.mul_add(s2_lo, s1_lo * c2_lo);
-    let c3_hi = c1_hi.mul_sub(c2_hi, s1_hi * s2_hi);
-    let s3_hi = c1_hi.mul_add(s2_hi, s1_hi * c2_hi);
-
-    for ((((r0_k, r1_k), (r2_k, r3_k)), ((i0_k, i1_k), (i2_k, i3_k))), (dr_k, di_k)) in sr0
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .zip(sr1.as_chunks::<8>().0.iter())
-        .zip(
-            sr2.as_chunks::<8>()
-                .0
-                .iter()
-                .zip(sr3.as_chunks::<8>().0.iter()),
-        )
-        .zip(
-            si0.as_chunks::<8>()
-                .0
-                .iter()
-                .zip(si1.as_chunks::<8>().0.iter())
-                .zip(
-                    si2.as_chunks::<8>()
-                        .0
-                        .iter()
-                        .zip(si3.as_chunks::<8>().0.iter()),
-                ),
-        )
-        .zip(
-            dst_re[..m]
-                .as_chunks_mut::<32>()
-                .0
-                .iter_mut()
-                .zip(dst_im[..m].as_chunks_mut::<32>().0.iter_mut()),
-        )
+    // Pass 1 (lanes 0..4): only 6 twiddle vectors live -> zero NEON vector spills.
     {
-        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-            f32x4::from_slice(simd, &r0_k[..4]),
-            f32x4::from_slice(simd, &i0_k[..4]),
-            f32x4::from_slice(simd, &r1_k[..4]),
-            f32x4::from_slice(simd, &i1_k[..4]),
-            f32x4::from_slice(simd, &r2_k[..4]),
-            f32x4::from_slice(simd, &i2_k[..4]),
-            f32x4::from_slice(simd, &r3_k[..4]),
-            f32x4::from_slice(simd, &i3_k[..4]),
-            c1_lo,
-            s1_lo,
-            c2_lo,
-            s2_lo,
-            c3_lo,
-            s3_lo,
-            inverse
-        );
-        y0r.store_slice(&mut dr_k[0..4]);
-        y1r.store_slice(&mut dr_k[8..12]);
-        y2r.store_slice(&mut dr_k[16..20]);
-        y3r.store_slice(&mut dr_k[24..28]);
-        y0i.store_slice(&mut di_k[0..4]);
-        y1i.store_slice(&mut di_k[8..12]);
-        y2i.store_slice(&mut di_k[16..20]);
-        y3i.store_slice(&mut di_k[24..28]);
+        let (c3_lo, s3_lo) = compute_w3_vec!(c1_lo, s1_lo, c2_lo, s2_lo);
+        for ((((r0_k, r1_k), (r2_k, r3_k)), ((i0_k, i1_k), (i2_k, i3_k))), (dr_k, di_k)) in sr0
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(sr1.as_chunks::<8>().0.iter())
+            .zip(
+                sr2.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .zip(sr3.as_chunks::<8>().0.iter()),
+            )
+            .zip(
+                si0.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .zip(si1.as_chunks::<8>().0.iter())
+                    .zip(
+                        si2.as_chunks::<8>()
+                            .0
+                            .iter()
+                            .zip(si3.as_chunks::<8>().0.iter()),
+                    ),
+            )
+            .zip(
+                dst_re[..m]
+                    .as_chunks_mut::<32>()
+                    .0
+                    .iter_mut()
+                    .zip(dst_im[..m].as_chunks_mut::<32>().0.iter_mut()),
+            )
+        {
+            let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
+                f32x4::from_slice(simd, &r0_k[..4]),
+                f32x4::from_slice(simd, &i0_k[..4]),
+                f32x4::from_slice(simd, &r1_k[..4]),
+                f32x4::from_slice(simd, &i1_k[..4]),
+                f32x4::from_slice(simd, &r2_k[..4]),
+                f32x4::from_slice(simd, &i2_k[..4]),
+                f32x4::from_slice(simd, &r3_k[..4]),
+                f32x4::from_slice(simd, &i3_k[..4]),
+                c1_lo,
+                s1_lo,
+                c2_lo,
+                s2_lo,
+                c3_lo,
+                s3_lo,
+                INVERSE
+            );
+            y0r.store_slice(&mut dr_k[0..4]);
+            y1r.store_slice(&mut dr_k[8..12]);
+            y2r.store_slice(&mut dr_k[16..20]);
+            y3r.store_slice(&mut dr_k[24..28]);
+            y0i.store_slice(&mut di_k[0..4]);
+            y1i.store_slice(&mut di_k[8..12]);
+            y2i.store_slice(&mut di_k[16..20]);
+            y3i.store_slice(&mut di_k[24..28]);
+        }
+    }
 
-        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-            f32x4::from_slice(simd, &r0_k[4..8]),
-            f32x4::from_slice(simd, &i0_k[4..8]),
-            f32x4::from_slice(simd, &r1_k[4..8]),
-            f32x4::from_slice(simd, &i1_k[4..8]),
-            f32x4::from_slice(simd, &r2_k[4..8]),
-            f32x4::from_slice(simd, &i2_k[4..8]),
-            f32x4::from_slice(simd, &r3_k[4..8]),
-            f32x4::from_slice(simd, &i3_k[4..8]),
-            c1_hi,
-            s1_hi,
-            c2_hi,
-            s2_hi,
-            c3_hi,
-            s3_hi,
-            inverse
-        );
-        y0r.store_slice(&mut dr_k[4..8]);
-        y1r.store_slice(&mut dr_k[12..16]);
-        y2r.store_slice(&mut dr_k[20..24]);
-        y3r.store_slice(&mut dr_k[28..32]);
-        y0i.store_slice(&mut di_k[4..8]);
-        y1i.store_slice(&mut di_k[12..16]);
-        y2i.store_slice(&mut di_k[20..24]);
-        y3i.store_slice(&mut di_k[28..32]);
+    // Pass 2 (lanes 4..8): separate loop so lo/hi twiddles never compete for NEON registers.
+    {
+        let (c3_hi, s3_hi) = compute_w3_vec!(c1_hi, s1_hi, c2_hi, s2_hi);
+        for ((((r0_k, r1_k), (r2_k, r3_k)), ((i0_k, i1_k), (i2_k, i3_k))), (dr_k, di_k)) in sr0
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(sr1.as_chunks::<8>().0.iter())
+            .zip(
+                sr2.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .zip(sr3.as_chunks::<8>().0.iter()),
+            )
+            .zip(
+                si0.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .zip(si1.as_chunks::<8>().0.iter())
+                    .zip(
+                        si2.as_chunks::<8>()
+                            .0
+                            .iter()
+                            .zip(si3.as_chunks::<8>().0.iter()),
+                    ),
+            )
+            .zip(
+                dst_re[..m]
+                    .as_chunks_mut::<32>()
+                    .0
+                    .iter_mut()
+                    .zip(dst_im[..m].as_chunks_mut::<32>().0.iter_mut()),
+            )
+        {
+            let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
+                f32x4::from_slice(simd, &r0_k[4..8]),
+                f32x4::from_slice(simd, &i0_k[4..8]),
+                f32x4::from_slice(simd, &r1_k[4..8]),
+                f32x4::from_slice(simd, &i1_k[4..8]),
+                f32x4::from_slice(simd, &r2_k[4..8]),
+                f32x4::from_slice(simd, &i2_k[4..8]),
+                f32x4::from_slice(simd, &r3_k[4..8]),
+                f32x4::from_slice(simd, &i3_k[4..8]),
+                c1_hi,
+                s1_hi,
+                c2_hi,
+                s2_hi,
+                c3_hi,
+                s3_hi,
+                INVERSE
+            );
+            y0r.store_slice(&mut dr_k[4..8]);
+            y1r.store_slice(&mut dr_k[12..16]);
+            y2r.store_slice(&mut dr_k[20..24]);
+            y3r.store_slice(&mut dr_k[28..32]);
+            y0i.store_slice(&mut di_k[4..8]);
+            y1i.store_slice(&mut di_k[12..16]);
+            y2i.store_slice(&mut di_k[20..24]);
+            y3i.store_slice(&mut di_k[28..32]);
+        }
     }
 }
 
-/// Processes one half (`0..h` or `h..s`) of a Stockham Radix-4 block at native SIMD width.
+/// L1d-tiled Stockham Radix-4 stage with inverted loop order (`q >= 4`, `S_LEN` in `{16, 32, 64}`).
+///
+/// Loads twiddles and computes `W^3` once per 4-block tile (`4..16 KiB` working set, resident
+/// in L1d on ARMv8/Cortex-A76/A78 and x86 Zen/Core) using fixed-size `as_chunks` arrays for
+/// bounds-check elision and minimal GPR pressure.
+#[inline(always)]
+fn stockham_r4_tiled4_const_simd<S: Simd, const S_LEN: usize, const INVERSE: bool>(
+    simd: S,
+    src_re: &[f32],
+    src_im: &[f32],
+    dst_re: &mut [f32],
+    dst_im: &mut [f32],
+    m: usize,
+) {
+    let lanes = S::f32s::LEN;
+    let h = S_LEN / 2;
+    let qs = m / 4;
+    let n_vecs = h / lanes;
+
+    let (sr0, rest) = src_re[..m].split_at(qs);
+    let (sr1, rest) = rest.split_at(qs);
+    let (sr2, sr3) = rest.split_at(qs);
+    let (si0, rest) = src_im[..m].split_at(qs);
+    let (si1, rest) = rest.split_at(qs);
+    let (si2, si3) = rest.split_at(qs);
+
+    #[cfg(not(feature = "compact-fft-rom"))]
+    let (w1c_all, w1s_all) = tw_w1_slices(S_LEN);
+    #[cfg(not(feature = "compact-fft-rom"))]
+    let (w2c_all, w2s_all) = tw_w1_slices(h);
+
+    let r0_tiles = sr0.as_chunks::<S_LEN>().0.as_chunks::<4>().0;
+    let r1_tiles = sr1.as_chunks::<S_LEN>().0.as_chunks::<4>().0;
+    let r2_tiles = sr2.as_chunks::<S_LEN>().0.as_chunks::<4>().0;
+    let r3_tiles = sr3.as_chunks::<S_LEN>().0.as_chunks::<4>().0;
+    let i0_tiles = si0.as_chunks::<S_LEN>().0.as_chunks::<4>().0;
+    let i1_tiles = si1.as_chunks::<S_LEN>().0.as_chunks::<4>().0;
+    let i2_tiles = si2.as_chunks::<S_LEN>().0.as_chunks::<4>().0;
+    let i3_tiles = si3.as_chunks::<S_LEN>().0.as_chunks::<4>().0;
+    let dr_tiles = dst_re[..m]
+        .as_chunks_mut::<S_LEN>()
+        .0
+        .as_chunks_mut::<16>()
+        .0;
+    let di_tiles = dst_im[..m]
+        .as_chunks_mut::<S_LEN>()
+        .0
+        .as_chunks_mut::<16>()
+        .0;
+
+    for ((((r0_t, r1_t), (r2_t, r3_t)), ((i0_t, i1_t), (i2_t, i3_t))), (dr_t, di_t)) in r0_tiles
+        .iter()
+        .zip(r1_tiles.iter())
+        .zip(r2_tiles.iter().zip(r3_tiles.iter()))
+        .zip(
+            i0_tiles
+                .iter()
+                .zip(i1_tiles.iter())
+                .zip(i2_tiles.iter().zip(i3_tiles.iter())),
+        )
+        .zip(dr_tiles.iter_mut().zip(di_tiles.iter_mut()))
+    {
+        for second_half in [false, true] {
+            let base = if !second_half { 0 } else { h };
+            for v in 0..n_vecs {
+                let off = v * lanes;
+                let j = base + off;
+                let j_end = j + lanes;
+
+                #[cfg(not(feature = "compact-fft-rom"))]
+                let (c1, s1, c2_base, s2_base) = (
+                    S::f32s::from_slice(simd, &w1c_all[j..j_end]),
+                    S::f32s::from_slice(simd, &w1s_all[j..j_end]),
+                    S::f32s::from_slice(simd, &w2c_all[off..off + lanes]),
+                    S::f32s::from_slice(simd, &w2s_all[off..off + lanes]),
+                );
+                #[cfg(feature = "compact-fft-rom")]
+                let (c1, s1, c2_base, s2_base) = {
+                    let (c1, s1) = load_w1_vec(simd, S_LEN, j);
+                    let (c2b, s2b) = load_w1_vec(simd, h, off);
+                    (c1, s1, c2b, s2b)
+                };
+
+                let (c2, s2) = if !second_half {
+                    (c2_base, s2_base)
+                } else {
+                    (-s2_base, c2_base)
+                };
+                let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
+
+                for b in 0..4 {
+                    let out_b = 4 * b;
+                    let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
+                        S::f32s::from_slice(simd, &r0_t[b][j..j_end]),
+                        S::f32s::from_slice(simd, &i0_t[b][j..j_end]),
+                        S::f32s::from_slice(simd, &r1_t[b][j..j_end]),
+                        S::f32s::from_slice(simd, &i1_t[b][j..j_end]),
+                        S::f32s::from_slice(simd, &r2_t[b][j..j_end]),
+                        S::f32s::from_slice(simd, &i2_t[b][j..j_end]),
+                        S::f32s::from_slice(simd, &r3_t[b][j..j_end]),
+                        S::f32s::from_slice(simd, &i3_t[b][j..j_end]),
+                        c1,
+                        s1,
+                        c2,
+                        s2,
+                        c3,
+                        s3,
+                        INVERSE
+                    );
+                    y0r.store_slice(&mut dr_t[out_b][j..j_end]);
+                    y1r.store_slice(&mut dr_t[out_b + 1][j..j_end]);
+                    y2r.store_slice(&mut dr_t[out_b + 2][j..j_end]);
+                    y3r.store_slice(&mut dr_t[out_b + 3][j..j_end]);
+                    y0i.store_slice(&mut di_t[out_b][j..j_end]);
+                    y1i.store_slice(&mut di_t[out_b + 1][j..j_end]);
+                    y2i.store_slice(&mut di_t[out_b + 2][j..j_end]);
+                    y3i.store_slice(&mut di_t[out_b + 3][j..j_end]);
+                }
+            }
+        }
+    }
+}
+
+/// Processes one half (`0..h` or `h..s`) of a Stockham Radix-4 block at native SIMD width
+/// using `chunks_exact` / `chunks_exact_mut` for bounds-check elision.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn stockham_r4_half_native<S: Simd>(
+fn stockham_r4_half_native<S: Simd, const SECOND_HALF: bool, const INVERSE: bool>(
     simd: S,
     r0: &[f32],
     r1: &[f32],
@@ -1161,79 +1392,148 @@ fn stockham_r4_half_native<S: Simd>(
     di3: &mut [f32],
     s: usize,
     h: usize,
-    second_half: bool,
-    inverse: bool,
 ) {
     let lanes = S::f32s::LEN;
-    #[cfg(not(feature = "compact-fft-rom"))]
-    let (w1c_all, w1s_all) = tw_w1_slices(s);
-    #[cfg(not(feature = "compact-fft-rom"))]
-    let (w1c, w1s) = if !second_half {
-        (&w1c_all[..h], &w1s_all[..h])
-    } else {
-        (&w1c_all[h..s], &w1s_all[h..s])
-    };
-    #[cfg(not(feature = "compact-fft-rom"))]
-    let (w2c, w2s) = tw_w1_slices(h);
 
-    let mut off = 0usize;
-    while off < h {
-        #[cfg(not(feature = "compact-fft-rom"))]
-        let (c1, s1, c2_base, s2_base) = (
-            S::f32s::from_slice(simd, &w1c[off..off + lanes]),
-            S::f32s::from_slice(simd, &w1s[off..off + lanes]),
-            S::f32s::from_slice(simd, &w2c[off..off + lanes]),
-            S::f32s::from_slice(simd, &w2s[off..off + lanes]),
+    let r_iter = r0[..h]
+        .chunks_exact(lanes)
+        .zip(r1[..h].chunks_exact(lanes))
+        .zip(r2[..h].chunks_exact(lanes).zip(r3[..h].chunks_exact(lanes)));
+    let i_iter = i0[..h]
+        .chunks_exact(lanes)
+        .zip(i1[..h].chunks_exact(lanes))
+        .zip(i2[..h].chunks_exact(lanes).zip(i3[..h].chunks_exact(lanes)));
+    let dr_iter = dr0[..h]
+        .chunks_exact_mut(lanes)
+        .zip(dr1[..h].chunks_exact_mut(lanes))
+        .zip(
+            dr2[..h]
+                .chunks_exact_mut(lanes)
+                .zip(dr3[..h].chunks_exact_mut(lanes)),
         );
-        #[cfg(feature = "compact-fft-rom")]
-        let (c1, s1, c2_base, s2_base) = {
-            let (c1, s1) = load_w1_vec(simd, s, if !second_half { off } else { h + off });
-            let (c2b, s2b) = load_w1_vec(simd, h, off);
-            (c1, s1, c2b, s2b)
-        };
+    let di_iter = di0[..h]
+        .chunks_exact_mut(lanes)
+        .zip(di1[..h].chunks_exact_mut(lanes))
+        .zip(
+            di2[..h]
+                .chunks_exact_mut(lanes)
+                .zip(di3[..h].chunks_exact_mut(lanes)),
+        );
 
-        let (c2, s2) = if !second_half {
-            (c2_base, s2_base)
+    #[cfg(not(feature = "compact-fft-rom"))]
+    {
+        let (w1c_all, w1s_all) = tw_w1_slices(s);
+        let (w1c, w1s) = if !SECOND_HALF {
+            (&w1c_all[..h], &w1s_all[..h])
         } else {
-            (-s2_base, c2_base)
+            (&w1c_all[h..s], &w1s_all[h..s])
         };
-        let c3 = c1.mul_sub(c2, s1 * s2);
-        let s3 = c1.mul_add(s2, s1 * c2);
+        let (w2c, w2s) = tw_w1_slices(h);
+        let tw_iter = w1c
+            .chunks_exact(lanes)
+            .zip(w1s.chunks_exact(lanes))
+            .zip(w2c.chunks_exact(lanes).zip(w2s.chunks_exact(lanes)));
 
-        let end = off + lanes;
-        let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-            S::f32s::from_slice(simd, &r0[off..end]),
-            S::f32s::from_slice(simd, &i0[off..end]),
-            S::f32s::from_slice(simd, &r1[off..end]),
-            S::f32s::from_slice(simd, &i1[off..end]),
-            S::f32s::from_slice(simd, &r2[off..end]),
-            S::f32s::from_slice(simd, &i2[off..end]),
-            S::f32s::from_slice(simd, &r3[off..end]),
-            S::f32s::from_slice(simd, &i3[off..end]),
-            c1,
-            s1,
-            c2,
-            s2,
-            c3,
-            s3,
-            inverse
-        );
-        y0r.store_slice(&mut dr0[off..end]);
-        y1r.store_slice(&mut dr1[off..end]);
-        y2r.store_slice(&mut dr2[off..end]);
-        y3r.store_slice(&mut dr3[off..end]);
-        y0i.store_slice(&mut di0[off..end]);
-        y1i.store_slice(&mut di1[off..end]);
-        y2i.store_slice(&mut di2[off..end]);
-        y3i.store_slice(&mut di3[off..end]);
-        off = end;
+        for (
+            (
+                (((r0_s, r1_s), (r2_s, r3_s)), ((i0_s, i1_s), (i2_s, i3_s))),
+                (((dr0_s, dr1_s), (dr2_s, dr3_s)), ((di0_s, di1_s), (di2_s, di3_s))),
+            ),
+            ((w1c_s, w1s_s), (w2c_s, w2s_s)),
+        ) in r_iter.zip(i_iter).zip(dr_iter.zip(di_iter)).zip(tw_iter)
+        {
+            let c1 = S::f32s::from_slice(simd, w1c_s);
+            let s1 = S::f32s::from_slice(simd, w1s_s);
+            let c2_base = S::f32s::from_slice(simd, w2c_s);
+            let s2_base = S::f32s::from_slice(simd, w2s_s);
+            let (c2, s2) = if !SECOND_HALF {
+                (c2_base, s2_base)
+            } else {
+                (-s2_base, c2_base)
+            };
+            let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
+
+            let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
+                S::f32s::from_slice(simd, r0_s),
+                S::f32s::from_slice(simd, i0_s),
+                S::f32s::from_slice(simd, r1_s),
+                S::f32s::from_slice(simd, i1_s),
+                S::f32s::from_slice(simd, r2_s),
+                S::f32s::from_slice(simd, i2_s),
+                S::f32s::from_slice(simd, r3_s),
+                S::f32s::from_slice(simd, i3_s),
+                c1,
+                s1,
+                c2,
+                s2,
+                c3,
+                s3,
+                INVERSE
+            );
+            y0r.store_slice(dr0_s);
+            y1r.store_slice(dr1_s);
+            y2r.store_slice(dr2_s);
+            y3r.store_slice(dr3_s);
+            y0i.store_slice(di0_s);
+            y1i.store_slice(di1_s);
+            y2i.store_slice(di2_s);
+            y3i.store_slice(di3_s);
+        }
+    }
+
+    #[cfg(feature = "compact-fft-rom")]
+    {
+        for (
+            idx,
+            (
+                (((r0_s, r1_s), (r2_s, r3_s)), ((i0_s, i1_s), (i2_s, i3_s))),
+                (((dr0_s, dr1_s), (dr2_s, dr3_s)), ((di0_s, di1_s), (di2_s, di3_s))),
+            ),
+        ) in r_iter.zip(i_iter).zip(dr_iter.zip(di_iter)).enumerate()
+        {
+            let off = idx * lanes;
+            let (c1, s1) = load_w1_vec(simd, s, if !SECOND_HALF { off } else { h + off });
+            let (c2_base, s2_base) = load_w1_vec(simd, h, off);
+            let (c2, s2) = if !SECOND_HALF {
+                (c2_base, s2_base)
+            } else {
+                (-s2_base, c2_base)
+            };
+            let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
+
+            let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
+                S::f32s::from_slice(simd, r0_s),
+                S::f32s::from_slice(simd, i0_s),
+                S::f32s::from_slice(simd, r1_s),
+                S::f32s::from_slice(simd, i1_s),
+                S::f32s::from_slice(simd, r2_s),
+                S::f32s::from_slice(simd, i2_s),
+                S::f32s::from_slice(simd, r3_s),
+                S::f32s::from_slice(simd, i3_s),
+                c1,
+                s1,
+                c2,
+                s2,
+                c3,
+                s3,
+                INVERSE
+            );
+            y0r.store_slice(dr0_s);
+            y1r.store_slice(dr1_s);
+            y2r.store_slice(dr2_s);
+            y3r.store_slice(dr3_s);
+            y0i.store_slice(di0_s);
+            y1i.store_slice(di1_s);
+            y2i.store_slice(di2_s);
+            y3i.store_slice(di3_s);
+        }
     }
 }
 
 /// General SIMD Stockham Radix-4 stage (`s >= 4`) writing split-complex `(dst_re, dst_im)`.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-pub(crate) fn stockham_r4_stage_simd<S: Simd>(
+pub(crate) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
     simd: S,
     src_re: &[f32],
     src_im: &[f32],
@@ -1241,41 +1541,36 @@ pub(crate) fn stockham_r4_stage_simd<S: Simd>(
     dst_im: &mut [f32],
     m: usize,
     s: usize,
-    inverse: bool,
 ) {
     if s == 4 {
-        stockham_r4_s4_simd(simd, src_re, src_im, dst_re, dst_im, m, inverse);
+        stockham_r4_s4_simd::<S, INVERSE>(simd, src_re, src_im, dst_re, dst_im, m);
         return;
     }
     if s == 8 {
-        stockham_r4_s8_simd(simd, src_re, src_im, dst_re, dst_im, m, inverse);
+        stockham_r4_s8_simd::<S, INVERSE>(simd, src_re, src_im, dst_re, dst_im, m);
         return;
     }
 
     let lanes = S::f32s::LEN;
     let h = s / 2;
+    let q = m / (4 * s);
     let qs = m / 4;
-    let (sr0, rest) = src_re[..m].split_at(qs);
-    let (sr1, rest) = rest.split_at(qs);
-    let (sr2, sr3) = rest.split_at(qs);
-    let (si0, rest) = src_im[..m].split_at(qs);
-    let (si1, rest) = rest.split_at(qs);
-    let (si2, si3) = rest.split_at(qs);
 
     if h == 8 && lanes > 8 {
+        let (sr0, rest) = src_re[..m].split_at(qs);
+        let (sr1, rest) = rest.split_at(qs);
+        let (sr2, sr3) = rest.split_at(qs);
+        let (si0, rest) = src_im[..m].split_at(qs);
+        let (si1, rest) = rest.split_at(qs);
+        let (si2, si3) = rest.split_at(qs);
+
         // Handles `s == 16` on 16-lane (AVX-512) targets via `f32x8` without scalar fallback.
         let (c1_lo, s1_lo) = load_w1_f32x8(simd, 16, 0);
         let (c1_hi, s1_hi) = load_w1_f32x8(simd, 16, 8);
         let (c2_lo, s2_lo) = load_w1_f32x8(simd, 8, 0);
         let (c2_hi, s2_hi) = (-s2_lo, c2_lo);
-        let (c3_lo, s3_lo) = (
-            c1_lo.mul_sub(c2_lo, s1_lo * s2_lo),
-            c1_lo.mul_add(s2_lo, s1_lo * c2_lo),
-        );
-        let (c3_hi, s3_hi) = (
-            c1_hi.mul_sub(c2_hi, s1_hi * s2_hi),
-            c1_hi.mul_add(s2_hi, s1_hi * c2_hi),
-        );
+        let (c3_lo, s3_lo) = compute_w3_vec!(c1_lo, s1_lo, c2_lo, s2_lo);
+        let (c3_hi, s3_hi) = compute_w3_vec!(c1_hi, s1_hi, c2_hi, s2_hi);
         for ((((r0_k, r1_k), (r2_k, r3_k)), ((i0_k, i1_k), (i2_k, i3_k))), (dr_k, di_k)) in sr0
             .as_chunks::<16>()
             .0
@@ -1322,7 +1617,7 @@ pub(crate) fn stockham_r4_stage_simd<S: Simd>(
                 s2_lo,
                 c3_lo,
                 s3_lo,
-                inverse
+                INVERSE
             );
             y0r.store_slice(&mut dr_k[0..8]);
             y1r.store_slice(&mut dr_k[16..24]);
@@ -1348,7 +1643,7 @@ pub(crate) fn stockham_r4_stage_simd<S: Simd>(
                 s2_hi,
                 c3_hi,
                 s3_hi,
-                inverse
+                INVERSE
             );
             y0r.store_slice(&mut dr_k[8..16]);
             y1r.store_slice(&mut dr_k[24..32]);
@@ -1363,9 +1658,40 @@ pub(crate) fn stockham_r4_stage_simd<S: Simd>(
     }
 
     if h < lanes || !h.is_multiple_of(lanes) || lanes > 16 {
-        stockham_r4_stage_scalar(src_re, src_im, dst_re, dst_im, m, s, inverse);
+        stockham_r4_stage_scalar(src_re, src_im, dst_re, dst_im, m, s, INVERSE);
         return;
     }
+
+    if q >= 4 {
+        match s {
+            16 => {
+                stockham_r4_tiled4_const_simd::<S, 16, INVERSE>(
+                    simd, src_re, src_im, dst_re, dst_im, m,
+                );
+                return;
+            }
+            32 => {
+                stockham_r4_tiled4_const_simd::<S, 32, INVERSE>(
+                    simd, src_re, src_im, dst_re, dst_im, m,
+                );
+                return;
+            }
+            64 => {
+                stockham_r4_tiled4_const_simd::<S, 64, INVERSE>(
+                    simd, src_re, src_im, dst_re, dst_im, m,
+                );
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    let (sr0, rest) = src_re[..m].split_at(qs);
+    let (sr1, rest) = rest.split_at(qs);
+    let (sr2, sr3) = rest.split_at(qs);
+    let (si0, rest) = src_im[..m].split_at(qs);
+    let (si1, rest) = rest.split_at(qs);
+    let (si2, si3) = rest.split_at(qs);
 
     for ((((r0_k, r1_k), (r2_k, r3_k)), ((i0_k, i1_k), (i2_k, i3_k))), (dr_k, di_k)) in sr0
         .chunks_exact(s)
@@ -1389,7 +1715,7 @@ pub(crate) fn stockham_r4_stage_simd<S: Simd>(
         let (di1, rest) = rest.split_at_mut(s);
         let (di2, di3) = rest.split_at_mut(s);
 
-        stockham_r4_half_native(
+        stockham_r4_half_native::<S, false, INVERSE>(
             simd,
             &r0_k[..h],
             &r1_k[..h],
@@ -1409,10 +1735,8 @@ pub(crate) fn stockham_r4_stage_simd<S: Simd>(
             &mut di3[..h],
             s,
             h,
-            false,
-            inverse,
         );
-        stockham_r4_half_native(
+        stockham_r4_half_native::<S, true, INVERSE>(
             simd,
             &r0_k[h..s],
             &r1_k[h..s],
@@ -1432,9 +1756,182 @@ pub(crate) fn stockham_r4_stage_simd<S: Simd>(
             &mut di3[h..s],
             s,
             h,
-            true,
-            inverse,
         );
+    }
+}
+
+/// Processes one half (`0..h` or `h..s`) of the final inverse Stockham Radix-4 stage with fused
+/// split-complex -> interleaved real output using `chunks_exact` for bounds-check elision.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
+    simd: S,
+    sr0: &[f32],
+    sr1: &[f32],
+    sr2: &[f32],
+    sr3: &[f32],
+    si0: &[f32],
+    si1: &[f32],
+    si2: &[f32],
+    si3: &[f32],
+    o0: &mut [f32],
+    o1: &mut [f32],
+    o2: &mut [f32],
+    o3: &mut [f32],
+    s: usize,
+    h: usize,
+) {
+    let lanes = S::f32s::LEN;
+    let out_chunk = 2 * lanes;
+
+    let r_iter = sr0[..h]
+        .chunks_exact(lanes)
+        .zip(sr1[..h].chunks_exact(lanes))
+        .zip(
+            sr2[..h]
+                .chunks_exact(lanes)
+                .zip(sr3[..h].chunks_exact(lanes)),
+        );
+    let i_iter = si0[..h]
+        .chunks_exact(lanes)
+        .zip(si1[..h].chunks_exact(lanes))
+        .zip(
+            si2[..h]
+                .chunks_exact(lanes)
+                .zip(si3[..h].chunks_exact(lanes)),
+        );
+    let o_iter = o0[..2 * h]
+        .chunks_exact_mut(out_chunk)
+        .zip(o1[..2 * h].chunks_exact_mut(out_chunk))
+        .zip(
+            o2[..2 * h]
+                .chunks_exact_mut(out_chunk)
+                .zip(o3[..2 * h].chunks_exact_mut(out_chunk)),
+        );
+
+    #[cfg(not(feature = "compact-fft-rom"))]
+    {
+        let (w1c_all, w1s_all) = tw_w1_slices(s);
+        let (w1c, w1s) = if !SECOND_HALF {
+            (&w1c_all[..h], &w1s_all[..h])
+        } else {
+            (&w1c_all[h..s], &w1s_all[h..s])
+        };
+        let (w2c, w2s) = tw_w1_slices(h);
+        let tw_iter = w1c
+            .chunks_exact(lanes)
+            .zip(w1s.chunks_exact(lanes))
+            .zip(w2c.chunks_exact(lanes).zip(w2s.chunks_exact(lanes)));
+
+        for (
+            (
+                (((r0_s, r1_s), (r2_s, r3_s)), ((i0_s, i1_s), (i2_s, i3_s))),
+                ((o0_s, o1_s), (o2_s, o3_s)),
+            ),
+            ((w1c_s, w1s_s), (w2c_s, w2s_s)),
+        ) in r_iter.zip(i_iter).zip(o_iter).zip(tw_iter)
+        {
+            let c1 = S::f32s::from_slice(simd, w1c_s);
+            let s1 = S::f32s::from_slice(simd, w1s_s);
+            let c2_base = S::f32s::from_slice(simd, w2c_s);
+            let s2_base = S::f32s::from_slice(simd, w2s_s);
+            let (c2, s2) = if !SECOND_HALF {
+                (c2_base, s2_base)
+            } else {
+                (-s2_base, c2_base)
+            };
+            let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
+
+            let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
+                S::f32s::from_slice(simd, r0_s),
+                S::f32s::from_slice(simd, i0_s),
+                S::f32s::from_slice(simd, r1_s),
+                S::f32s::from_slice(simd, i1_s),
+                S::f32s::from_slice(simd, r2_s),
+                S::f32s::from_slice(simd, i2_s),
+                S::f32s::from_slice(simd, r3_s),
+                S::f32s::from_slice(simd, i3_s),
+                c1,
+                s1,
+                c2,
+                s2,
+                c3,
+                s3,
+                true
+            );
+            let (l0, h0) = y0r.interleave(y0i);
+            let (l1, h1) = y1r.interleave(y1i);
+            let (l2, h2) = y2r.interleave(y2i);
+            let (l3, h3) = y3r.interleave(y3i);
+            let (o0_lo, o0_hi) = o0_s.split_at_mut(lanes);
+            let (o1_lo, o1_hi) = o1_s.split_at_mut(lanes);
+            let (o2_lo, o2_hi) = o2_s.split_at_mut(lanes);
+            let (o3_lo, o3_hi) = o3_s.split_at_mut(lanes);
+            l0.store_slice(o0_lo);
+            h0.store_slice(o0_hi);
+            l1.store_slice(o1_lo);
+            h1.store_slice(o1_hi);
+            l2.store_slice(o2_lo);
+            h2.store_slice(o2_hi);
+            l3.store_slice(o3_lo);
+            h3.store_slice(o3_hi);
+        }
+    }
+
+    #[cfg(feature = "compact-fft-rom")]
+    {
+        for (
+            idx,
+            (
+                (((r0_s, r1_s), (r2_s, r3_s)), ((i0_s, i1_s), (i2_s, i3_s))),
+                ((o0_s, o1_s), (o2_s, o3_s)),
+            ),
+        ) in r_iter.zip(i_iter).zip(o_iter).enumerate()
+        {
+            let off = idx * lanes;
+            let (c1, s1) = load_w1_vec(simd, s, if !SECOND_HALF { off } else { h + off });
+            let (c2_base, s2_base) = load_w1_vec(simd, h, off);
+            let (c2, s2) = if !SECOND_HALF {
+                (c2_base, s2_base)
+            } else {
+                (-s2_base, c2_base)
+            };
+            let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
+
+            let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
+                S::f32s::from_slice(simd, r0_s),
+                S::f32s::from_slice(simd, i0_s),
+                S::f32s::from_slice(simd, r1_s),
+                S::f32s::from_slice(simd, i1_s),
+                S::f32s::from_slice(simd, r2_s),
+                S::f32s::from_slice(simd, i2_s),
+                S::f32s::from_slice(simd, r3_s),
+                S::f32s::from_slice(simd, i3_s),
+                c1,
+                s1,
+                c2,
+                s2,
+                c3,
+                s3,
+                true
+            );
+            let (l0, h0) = y0r.interleave(y0i);
+            let (l1, h1) = y1r.interleave(y1i);
+            let (l2, h2) = y2r.interleave(y2i);
+            let (l3, h3) = y3r.interleave(y3i);
+            let (o0_lo, o0_hi) = o0_s.split_at_mut(lanes);
+            let (o1_lo, o1_hi) = o1_s.split_at_mut(lanes);
+            let (o2_lo, o2_hi) = o2_s.split_at_mut(lanes);
+            let (o3_lo, o3_hi) = o3_s.split_at_mut(lanes);
+            l0.store_slice(o0_lo);
+            h0.store_slice(o0_hi);
+            l1.store_slice(o1_lo);
+            h1.store_slice(o1_hi);
+            l2.store_slice(o2_lo);
+            h2.store_slice(o2_hi);
+            l3.store_slice(o3_lo);
+            h3.store_slice(o3_hi);
+        }
     }
 }
 
@@ -1472,8 +1969,7 @@ pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
         let s1 = s1_lo.combine(s1_hi);
         let c2 = c2_lo.combine(-s2_lo);
         let s2 = s2_lo.combine(c2_lo);
-        let c3 = c1.mul_sub(c2, s1 * s2);
-        let s3 = c1.mul_add(s2, s1 * c2);
+        let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
 
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
             f32x8::from_slice(simd, sr0),
@@ -1512,14 +2008,8 @@ pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
         let (c1_hi, s1_hi) = load_w1_f32x8(simd, 16, 8);
         let (c2_lo, s2_lo) = load_w1_f32x8(simd, 8, 0);
         let (c2_hi, s2_hi) = (-s2_lo, c2_lo);
-        let (c3_lo, s3_lo) = (
-            c1_lo.mul_sub(c2_lo, s1_lo * s2_lo),
-            c1_lo.mul_add(s2_lo, s1_lo * c2_lo),
-        );
-        let (c3_hi, s3_hi) = (
-            c1_hi.mul_sub(c2_hi, s1_hi * s2_hi),
-            c1_hi.mul_add(s2_hi, s1_hi * c2_hi),
-        );
+        let (c3_lo, s3_lo) = compute_w3_vec!(c1_lo, s1_lo, c2_lo, s2_lo);
+        let (c3_hi, s3_hi) = compute_w3_vec!(c1_hi, s1_hi, c2_hi, s2_hi);
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
             f32x8::from_slice(simd, &sr0[..8]),
             f32x8::from_slice(simd, &si0[..8]),
@@ -1587,73 +2077,43 @@ pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
         return;
     }
 
-    #[cfg(not(feature = "compact-fft-rom"))]
-    let (w1c_all, w1s_all) = tw_w1_slices(s);
-    #[cfg(not(feature = "compact-fft-rom"))]
-    let (w2c, w2s) = tw_w1_slices(h);
+    let (o0_a, o0_b) = o0.split_at_mut(2 * h);
+    let (o1_a, o1_b) = o1.split_at_mut(2 * h);
+    let (o2_a, o2_b) = o2.split_at_mut(2 * h);
+    let (o3_a, o3_b) = o3.split_at_mut(2 * h);
 
-    for second_half in [false, true] {
-        let base_j = if !second_half { 0 } else { h };
-        let mut off = 0usize;
-        while off < h {
-            let j = base_j + off;
-            let j_end = j + lanes;
-            #[cfg(not(feature = "compact-fft-rom"))]
-            let (c1, s1, c2_base, s2_base) = (
-                S::f32s::from_slice(simd, &w1c_all[j..j_end]),
-                S::f32s::from_slice(simd, &w1s_all[j..j_end]),
-                S::f32s::from_slice(simd, &w2c[off..off + lanes]),
-                S::f32s::from_slice(simd, &w2s[off..off + lanes]),
-            );
-            #[cfg(feature = "compact-fft-rom")]
-            let (c1, s1, c2_base, s2_base) = {
-                let (c1, s1) = load_w1_vec(simd, s, j);
-                let (c2b, s2b) = load_w1_vec(simd, h, off);
-                (c1, s1, c2b, s2b)
-            };
-
-            let (c2, s2) = if !second_half {
-                (c2_base, s2_base)
-            } else {
-                (-s2_base, c2_base)
-            };
-            let c3 = c1.mul_sub(c2, s1 * s2);
-            let s3 = c1.mul_add(s2, s1 * c2);
-
-            let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-                S::f32s::from_slice(simd, &sr0[j..j_end]),
-                S::f32s::from_slice(simd, &si0[j..j_end]),
-                S::f32s::from_slice(simd, &sr1[j..j_end]),
-                S::f32s::from_slice(simd, &si1[j..j_end]),
-                S::f32s::from_slice(simd, &sr2[j..j_end]),
-                S::f32s::from_slice(simd, &si2[j..j_end]),
-                S::f32s::from_slice(simd, &sr3[j..j_end]),
-                S::f32s::from_slice(simd, &si3[j..j_end]),
-                c1,
-                s1,
-                c2,
-                s2,
-                c3,
-                s3,
-                true
-            );
-            let out_start = 2 * j;
-            let out_mid = out_start + lanes;
-            let out_end = out_mid + lanes;
-            let (l0, h0) = y0r.interleave(y0i);
-            let (l1, h1) = y1r.interleave(y1i);
-            let (l2, h2) = y2r.interleave(y2i);
-            let (l3, h3) = y3r.interleave(y3i);
-            l0.store_slice(&mut o0[out_start..out_mid]);
-            h0.store_slice(&mut o0[out_mid..out_end]);
-            l1.store_slice(&mut o1[out_start..out_mid]);
-            h1.store_slice(&mut o1[out_mid..out_end]);
-            l2.store_slice(&mut o2[out_start..out_mid]);
-            h2.store_slice(&mut o2[out_mid..out_end]);
-            l3.store_slice(&mut o3[out_start..out_mid]);
-            h3.store_slice(&mut o3[out_mid..out_end]);
-
-            off += lanes;
-        }
-    }
+    stockham_r4_final_inv_half_simd::<S, false>(
+        simd,
+        &sr0[..h],
+        &sr1[..h],
+        &sr2[..h],
+        &sr3[..h],
+        &si0[..h],
+        &si1[..h],
+        &si2[..h],
+        &si3[..h],
+        o0_a,
+        o1_a,
+        o2_a,
+        o3_a,
+        s,
+        h,
+    );
+    stockham_r4_final_inv_half_simd::<S, true>(
+        simd,
+        &sr0[h..s],
+        &sr1[h..s],
+        &sr2[h..s],
+        &sr3[h..s],
+        &si0[h..s],
+        &si1[h..s],
+        &si2[h..s],
+        &si3[h..s],
+        o0_b,
+        o1_b,
+        o2_b,
+        o3_b,
+        s,
+        h,
+    );
 }

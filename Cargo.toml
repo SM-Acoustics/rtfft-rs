@@ -8,7 +8,6 @@ edition = "2024"
 rust-version = "1.89"
 license = "MPL-2.0"
 repository = "https://github.com/SM-Acoustics/rtfft-rs"
-homepage = "https://github.com/SM-Acoustics/rtfft-rs"
 description = "Allocation-free, #![no_std], #![forbid(unsafe_code)] real SIMD FFT engine (N = 64..=16384) with Stockham radix-4/8 passes and time-distributed staged execution."
 keywords = ["fft", "simd", "no-std", "dsp", "audio"]
 categories = ["algorithms", "embedded", "multimedia::audio", "no-std"]
@@ -37,3 +36,13 @@ microfft = { version = "0.6.0", default-features = false, features = ["size-1638
 name = "fft_bench"
 harness = false
 required-features = ["std"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
