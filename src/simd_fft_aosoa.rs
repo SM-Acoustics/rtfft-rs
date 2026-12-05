@@ -133,28 +133,6 @@ fn transpose_4x4<S: Simd>(v: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
 }
 
 #[inline(always)]
-fn reverse_f32x4<S: Simd>(simd: S, v: f32x4<S>) -> f32x4<S> {
-    let a = *v;
-    f32x4::from_slice(simd, &[a[3], a[2], a[1], a[0]])
-}
-
-/// Slides 2 `f32x4` vectors left by 1 lane: `[lo[1], lo[2], lo[3], hi[0]]` (NEON `ext #4`).
-#[inline(always)]
-fn ext1_f32x4<S: Simd>(simd: S, lo: f32x4<S>, hi: f32x4<S>) -> f32x4<S> {
-    let a = *lo;
-    let b = *hi;
-    f32x4::from_slice(simd, &[a[1], a[2], a[3], b[0]])
-}
-
-/// Slides 2 `f32x4` vectors right by 1 lane: `[prev[3], cur[0], cur[1], cur[2]]` (NEON `ext #12`).
-#[inline(always)]
-fn ext3_f32x4<S: Simd>(simd: S, prev: f32x4<S>, cur: f32x4<S>) -> f32x4<S> {
-    let a = *prev;
-    let b = *cur;
-    f32x4::from_slice(simd, &[a[3], b[0], b[1], b[2]])
-}
-
-#[inline(always)]
 fn store_4_pkts<S: Simd>(r: [f32x4<S>; 4], i: [f32x4<S>; 4], dst: &mut [f32; 32]) {
     let tr = transpose_4x4(r);
     let ti = transpose_4x4(i);
@@ -1463,14 +1441,14 @@ fn r2c_untangle_aosoa_simd<S: Simd>(
             .map(|x| (x,))
         {
             let (nxt_re, nxt_im) = load_pkt(simd, nxt_p);
-            let a = ext1_f32x4(simd, cur_re, nxt_re);
-            let b = ext1_f32x4(simd, cur_im, nxt_im);
+            let a = cur_re.slide::<1>(nxt_re);
+            let b = cur_im.slide::<1>(nxt_im);
             cur_re = nxt_re;
             cur_im = nxt_im;
 
             let (c_raw, d_raw) = load_pkt(simd, hi_p);
-            let c = reverse_f32x4(simd, c_raw);
-            let d = reverse_f32x4(simd, d_raw);
+            let c = c_raw.reverse();
+            let d = d_raw.reverse();
 
             let a_re = half_v4 * (a + c);
             let a_im = half_v4 * (b - d);
@@ -1484,8 +1462,8 @@ fn r2c_untangle_aosoa_simd<S: Simd>(
 
             (a_re + wb_re).store_slice(or_lo);
             (a_im + wb_im).store_slice(oi_lo);
-            reverse_f32x4(simd, a_re - wb_re).store_slice(or_hi);
-            reverse_f32x4(simd, wb_im - a_im).store_slice(oi_hi);
+            (a_re - wb_re).reverse().store_slice(or_hi);
+            (wb_im - a_im).reverse().store_slice(oi_hi);
         }
     }
 
@@ -1513,14 +1491,14 @@ fn r2c_untangle_aosoa_simd<S: Simd>(
         {
             let k = 1 + idx * 4;
             let (nxt_re, nxt_im) = load_pkt(simd, nxt_p);
-            let a = ext1_f32x4(simd, cur_re, nxt_re);
-            let b = ext1_f32x4(simd, cur_im, nxt_im);
+            let a = cur_re.slide::<1>(nxt_re);
+            let b = cur_im.slide::<1>(nxt_im);
             cur_re = nxt_re;
             cur_im = nxt_im;
 
             let (c_raw, d_raw) = load_pkt(simd, hi_p);
-            let c = reverse_f32x4(simd, c_raw);
-            let d = reverse_f32x4(simd, d_raw);
+            let c = c_raw.reverse();
+            let d = d_raw.reverse();
 
             let a_re = half_v4 * (a + c);
             let a_im = half_v4 * (b - d);
@@ -1533,8 +1511,8 @@ fn r2c_untangle_aosoa_simd<S: Simd>(
 
             (a_re + wb_re).store_slice(or_lo);
             (a_im + wb_im).store_slice(oi_lo);
-            reverse_f32x4(simd, a_re - wb_re).store_slice(or_hi);
-            reverse_f32x4(simd, wb_im - a_im).store_slice(oi_hi);
+            (a_re - wb_re).reverse().store_slice(or_hi);
+            (wb_im - a_im).reverse().store_slice(oi_hi);
         }
     }
 
@@ -1567,7 +1545,7 @@ fn r2c_untangle_aosoa_simd<S: Simd>(
 
 /// C2R preprocess from split-complex `(spec_re, spec_im)` directly into AoSoA-4 `(dst_lo, dst_hi)`.
 ///
-/// Vectorizes the 1-lane carry shift with `ext3_f32x4` (`ext #12` on NEON) + `stp q`,
+/// Vectorizes the 1-lane carry shift with native `slide::<3>` (`ext #12` on NEON) + `stp q`,
 /// eliminating scalar lane extraction inside the inner loop.
 #[inline(always)]
 fn c2r_preprocess_aosoa_simd<S: Simd>(
@@ -1629,8 +1607,8 @@ fn c2r_preprocess_aosoa_simd<S: Simd>(
         {
             let xr1 = f32x4::from_slice(simd, xr1_s);
             let xi1 = f32x4::from_slice(simd, xi1_s);
-            let xr2 = reverse_f32x4(simd, f32x4::from_slice(simd, xr2_s));
-            let xi2 = reverse_f32x4(simd, f32x4::from_slice(simd, xi2_s));
+            let xr2 = f32x4::from_slice(simd, xr2_s).reverse();
+            let xi2 = f32x4::from_slice(simd, xi2_s).reverse();
 
             let e_re = inv_n_v4 * (xr1 + xr2);
             let e_im = inv_n_v4 * (xi1 - xi2);
@@ -1644,19 +1622,11 @@ fn c2r_preprocess_aosoa_simd<S: Simd>(
 
             let cur_re = e_re - o_im;
             let cur_im = e_im + o_re;
-            store_pkt(
-                ext3_f32x4(simd, prev_re, cur_re),
-                ext3_f32x4(simd, prev_im, cur_im),
-                lo_p,
-            );
+            store_pkt(prev_re.slide::<3>(cur_re), prev_im.slide::<3>(cur_im), lo_p);
             prev_re = cur_re;
             prev_im = cur_im;
 
-            store_pkt(
-                reverse_f32x4(simd, e_re + o_im),
-                reverse_f32x4(simd, o_re - e_im),
-                hi_p,
-            );
+            store_pkt((e_re + o_im).reverse(), (o_re - e_im).reverse(), hi_p);
         }
     }
 
@@ -1685,8 +1655,8 @@ fn c2r_preprocess_aosoa_simd<S: Simd>(
             let k = 1 + idx * 4;
             let xr1 = f32x4::from_slice(simd, xr1_s);
             let xi1 = f32x4::from_slice(simd, xi1_s);
-            let xr2 = reverse_f32x4(simd, f32x4::from_slice(simd, xr2_s));
-            let xi2 = reverse_f32x4(simd, f32x4::from_slice(simd, xi2_s));
+            let xr2 = f32x4::from_slice(simd, xr2_s).reverse();
+            let xi2 = f32x4::from_slice(simd, xi2_s).reverse();
 
             let e_re = inv_n_v4 * (xr1 + xr2);
             let e_im = inv_n_v4 * (xi1 - xi2);
@@ -1699,19 +1669,11 @@ fn c2r_preprocess_aosoa_simd<S: Simd>(
 
             let cur_re = e_re - o_im;
             let cur_im = e_im + o_re;
-            store_pkt(
-                ext3_f32x4(simd, prev_re, cur_re),
-                ext3_f32x4(simd, prev_im, cur_im),
-                lo_p,
-            );
+            store_pkt(prev_re.slide::<3>(cur_re), prev_im.slide::<3>(cur_im), lo_p);
             prev_re = cur_re;
             prev_im = cur_im;
 
-            store_pkt(
-                reverse_f32x4(simd, e_re + o_im),
-                reverse_f32x4(simd, o_re - e_im),
-                hi_p,
-            );
+            store_pkt((e_re + o_im).reverse(), (o_re - e_im).reverse(), hi_p);
         }
     }
 
