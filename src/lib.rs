@@ -16,7 +16,7 @@
 //! - Caller-supplied scratch of `N` floats (zero heap allocation, zero large stack frames).
 //! - Both monolithic (`rfft_forward` / `rfft_inverse`) and zero-extra-RAM time-distributed staged
 //!   execution (`rfft_forward_step` / `rfft_inverse_step`).
-//! - Optional `microfft-fallback` feature enables [`MicroFft`] as an opt-in scalar backend.
+//! - Optional `microfft-fallback` feature enables `MicroFft` as an opt-in scalar backend.
 
 #![no_std]
 #![forbid(unsafe_code)]
