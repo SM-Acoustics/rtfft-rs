@@ -110,6 +110,11 @@ fn rows_mut<const W: usize, const R: usize>(x: &mut [f32]) -> &mut [[[f32; W]; R
 }
 
 /// Width-specific primitives of the AoSoA-`W` kernel (`f32x4` for `W = 4`, `f32x8` for `W = 8`).
+///
+/// Kernel rule: never pass SIMD values through `[T; N]::map` / `core::array::from_fn`. They are
+/// `#[inline]`, not `#[inline(always)]`, so LLVM may outline them *without* the caller's
+/// `#[target_feature]` (seen on `x86_64-pc-windows-msvc`, LLVM 23: one `try_map` call + 8
+/// `split_f32x8` kernel calls per `s == 4` butterfly, +57..+91% on Zen 1).
 trait AosoaVec<S: Simd, const W: usize>: SimdFloat<S, Element = f32> {
     /// `TW_R4_PKT` entry (or pair of entries) covering `W` consecutive twiddle indices
     /// (`()` under `compact-fft-rom`, which has no packed table).
@@ -1036,8 +1041,8 @@ fn stage_s4_half_aosoa8<S: Simd, const INVERSE: bool>(
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2, c3, s3, INVERSE
         );
-        let [y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i] =
-            [y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i].map(|v| v.split());
+        let (y0r, y0i, y1r, y1i) = (y0r.split(), y0i.split(), y1r.split(), y1i.split());
+        let (y2r, y2i, y3r, y3i) = (y2r.split(), y2i.split(), y3r.split(), y3i.split());
         // Block `2p` (low halves) -> packets 0-1; block `2p + 1` (high halves) -> packets 2-3.
         st2(&mut out[0], y0r.0, y1r.0);
         st2(&mut out[1], y0i.0, y1i.0);
@@ -1310,13 +1315,28 @@ fn stockham_r4_stage_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
             stage_s8_half_aosoa4::<S, INVERSE>(simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw);
         }
         (8, 4) => {
-            let tw = tw_s4(simd).map(|v| v.combine(v));
+            let [c1, s1, c2, s2, c3, s3] = tw_s4(simd);
+            let tw = [
+                c1.combine(c1),
+                s1.combine(s1),
+                c2.combine(c2),
+                s2.combine(s2),
+                c3.combine(c3),
+                s3.combine(s3),
+            ];
             stage_s4_half_aosoa8::<S, INVERSE>(simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw);
             stage_s4_half_aosoa8::<S, INVERSE>(simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw);
         }
         (8, 8) => {
-            let [lo, hi] = tw_s8(simd);
-            let tw: [f32x8<S>; 6] = core::array::from_fn(|j| lo[j].combine(hi[j]));
+            let [[l0, l1, l2, l3, l4, l5], [h0, h1, h2, h3, h4, h5]] = tw_s8(simd);
+            let tw = [
+                l0.combine(h0),
+                l1.combine(h1),
+                l2.combine(h2),
+                l3.combine(h3),
+                l4.combine(h4),
+                l5.combine(h5),
+            ];
             stage_hoist1_half_aosoa::<S, f32x8<S>, 8, INVERSE>(
                 simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw,
             );
