@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "rtfft"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MPL-2.0"
+repository = "https://github.com/SM-Acoustics/rtfft-rs"
+homepage = "https://github.com/SM-Acoustics/rtfft-rs"
+description = "Allocation-free, #![no_std], #![forbid(unsafe_code)] real SIMD FFT engine (N = 64..=16384) with Stockham radix-4/8 passes and time-distributed staged execution."
+keywords = ["fft", "simd", "no-std", "dsp", "audio"]
+categories = ["algorithms", "embedded", "multimedia::audio", "no-std"]
+readme = "README.md"
+
+[lib]
+name = "rtfft"
+path = "src/lib.rs"
+
+[features]
+default = []
+# Enables runtime CPU feature detection (`SimdBackend::detect()`) via `fearless_simd/std`.
+std = ["fearless_simd/std"]
+# Compact 16,388 B single quarter-wave twiddle ROM for Flash-constrained FPU MCUs,
+# replacing the default 65,504 B contiguous per-stage twiddle tables.
+compact-fft-rom = []
+# Opt-in scalar `microfft 0.6.0` fallback backend (`MicroFft`). Off by default.
+microfft-fallback = ["dep:microfft"]
+
+[dependencies]
+fearless_simd = { version = "1.3.0", default-features = false, features = ["force_support_fallback", "libm"] }
+fearless_simd_macros = "0.1.0"
+microfft = { version = "0.6.0", default-features = false, features = ["size-16384"], optional = true }
+
+[[bench]]
+name = "fft_bench"
+harness = false
+required-features = ["std"]

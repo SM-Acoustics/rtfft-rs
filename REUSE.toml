@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+# SPDX-License-Identifier: MPL-2.0
+
+version = 1
+SPDX-PackageName = "rtfft-rs"
+SPDX-PackageSupplier = "SM Acoustics"
+SPDX-PackageDownloadLocation = "https://github.com/SM-Acoustics/rtfft-rs"
+
+[[annotations]]
+path = [
+    ".gitattributes",
+    "**/.gitignore",
+    "**/Cargo.lock",
+    "docs/benchmarks/*.txt",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Salatiel Mangabeira Barbosa (SM Acoustics)"
+SPDX-License-Identifier = "MPL-2.0"

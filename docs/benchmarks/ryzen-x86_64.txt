@@ -1,0 +1,144 @@
+arch:                    x86_64
+rtconv-simd SimdBackend: fearless_simd::Avx2+FMA
+zldsp-fft   Level:       Avx2(Avx2 { _private: () })
+pffft       SIMD:        SSE1 (4 lanes)
+
+Differential check PASSED (UniformConvolver max_diff: SimdFft vs NativeFft=2.15e-6, vs zldsp-fft=1.67e-6)
+
+=== 1. Standalone Real FFT (Forward + Inverse, ns/call, median) ===
+Backend                      N       RFFT(ns)  IFFT(ns) Total(ns) vs Micro
+MicroFft (scalar)            64         201.2     212.5     413.8    1.00x
+rtconv SimdFft (SSE4.2)      64          97.0      99.1     196.0    2.11x
+rtconv SimdFft (best)        64          89.3      81.3     170.7    2.42x
+NativeFft pffft (FftBackend) 64         119.6     151.4     271.0    1.53x
+pffft (raw Ordered)          64          86.8     108.6     195.4    2.12x
+pffft (raw Unordered)        64          76.2      90.5     166.7    2.48x
+zldsp-fft (FftBackend)       64          72.2     108.0     180.2    2.30x
+zldsp-fft (direct no-scale)  64          70.6      81.7     152.3    2.72x
+
+MicroFft (scalar)            128        439.2     500.9     940.1    1.00x
+rtconv SimdFft (SSE4.2)      128        223.2     215.6     438.9    2.14x
+rtconv SimdFft (best)        128        190.2     169.1     359.3    2.62x
+NativeFft pffft (FftBackend) 128        216.2     251.1     467.3    2.01x
+pffft (raw Ordered)          128        198.8     200.3     399.1    2.36x
+pffft (raw Unordered)        128        151.1     150.2     301.2    3.12x
+zldsp-fft (FftBackend)       128        262.7     243.4     506.2    1.86x
+zldsp-fft (direct no-scale)  128        263.6     228.5     492.1    1.91x
+
+MicroFft (scalar)            256        902.5    1053.2    1955.7    1.00x
+rtconv SimdFft (SSE4.2)      256        331.8     333.7     665.5    2.94x
+rtconv SimdFft (best)        256        293.3     350.5     643.8    3.04x
+NativeFft pffft (FftBackend) 256        388.7     403.1     791.8    2.47x
+pffft (raw Ordered)          256        281.7     319.3     600.9    3.25x
+pffft (raw Unordered)        256        292.0     231.8     523.8    3.73x
+zldsp-fft (FftBackend)       256        492.4     482.9     975.3    2.01x
+zldsp-fft (direct no-scale)  256        487.5     447.7     935.2    2.09x
+
+MicroFft (scalar)            512       1895.5    2208.9    4104.4    1.00x
+rtconv SimdFft (SSE4.2)      512        700.9     686.6    1387.5    2.96x
+rtconv SimdFft (best)        512        619.6     586.9    1206.5    3.40x
+NativeFft pffft (FftBackend) 512        822.1     697.0    1519.0    2.70x
+pffft (raw Ordered)          512        555.4     546.8    1102.2    3.72x
+pffft (raw Unordered)        512        478.9     462.1     941.0    4.36x
+zldsp-fft (FftBackend)       512        938.0     975.9    1913.8    2.14x
+zldsp-fft (direct no-scale)  512        933.1     955.1    1888.1    2.17x
+
+MicroFft (scalar)            1024      4257.0    4877.1    9134.1    1.00x
+rtconv SimdFft (SSE4.2)      1024      1334.6    1356.6    2691.2    3.39x
+rtconv SimdFft (best)        1024      1167.1    1215.9    2383.0    3.83x
+NativeFft pffft (FftBackend) 1024      1387.1    1365.1    2752.2    3.32x
+pffft (raw Ordered)          1024      1116.9    1108.4    2225.2    4.10x
+pffft (raw Unordered)        1024       976.1     934.6    1910.8    4.78x
+zldsp-fft (FftBackend)       1024      1942.5    1989.0    3931.5    2.32x
+zldsp-fft (direct no-scale)  1024      1958.4    1892.5    3850.9    2.37x
+
+MicroFft (scalar)            2048      9066.9   10221.8   19288.6    1.00x
+rtconv SimdFft (SSE4.2)      2048      2909.0    2999.5    5908.5    3.26x
+rtconv SimdFft (best)        2048      2572.6    2670.5    5243.1    3.68x
+NativeFft pffft (FftBackend) 2048      3123.0    3127.9    6250.9    3.09x
+pffft (raw Ordered)          2048      2305.5    2385.0    4690.5    4.11x
+pffft (raw Unordered)        2048      2177.4    2359.2    4536.6    4.25x
+zldsp-fft (FftBackend)       2048      4408.4    4410.8    8819.1    2.19x
+zldsp-fft (direct no-scale)  2048      4366.9    4055.2    8422.1    2.29x
+
+MicroFft (scalar)            4096     17916.5   21137.5   39054.0    1.00x
+rtconv SimdFft (SSE4.2)      4096      5733.0    7218.5   12951.5    3.02x
+rtconv SimdFft (best)        4096      5439.5    5708.5   11148.0    3.50x
+NativeFft pffft (FftBackend) 4096      6412.0    7502.0   13914.0    2.81x
+pffft (raw Ordered)          4096      5122.0    5689.0   10811.0    3.61x
+pffft (raw Unordered)        4096      4335.0    5542.5    9877.5    3.95x
+zldsp-fft (FftBackend)       4096      8567.5    9305.0   17872.5    2.19x
+zldsp-fft (direct no-scale)  4096     10600.5    8851.0   19451.5    2.01x
+
+MicroFft (scalar)            8192     39753.0   44142.0   83895.0    1.00x
+rtconv SimdFft (SSE4.2)      8192     21684.5   17672.0   39356.5    2.13x
+rtconv SimdFft (best)        8192     18615.5   13220.0   31835.5    2.64x
+NativeFft pffft (FftBackend) 8192     13679.5   14711.0   28390.5    2.96x
+pffft (raw Ordered)          8192     12702.0   12521.5   25223.5    3.33x
+pffft (raw Unordered)        8192     11553.5   11426.5   22980.0    3.65x
+zldsp-fft (FftBackend)       8192     20600.0   20599.5   41199.5    2.04x
+zldsp-fft (direct no-scale)  8192     20443.5   20419.0   40862.5    2.05x
+
+MicroFft (scalar)            16384    82673.0   92491.5  175164.5    1.00x
+rtconv SimdFft (SSE4.2)      16384    44450.0   44582.0   89032.0    1.97x
+rtconv SimdFft (best)        16384    38477.5   35623.5   74101.0    2.36x
+NativeFft pffft (FftBackend) 16384    30042.0   30609.0   60651.0    2.89x
+pffft (raw Ordered)          16384    29661.0   29812.5   59473.5    2.95x
+pffft (raw Unordered)        16384    23654.5   24055.5   47710.0    3.67x
+zldsp-fft (FftBackend)       16384    42006.0   51057.0   93063.0    1.88x
+zldsp-fft (direct no-scale)  16384    41541.5   39709.5   81251.0    2.16x
+
+=== 2. UniformConvolver (block_size=B, IR=ir_len, us/block, 48kHz) ===
+Backend                      IR     B      med(us)     mean  p99(us)  max(us)   p99%DL
+MicroFft                     2048   64        1.71     2.23     4.34   180.35    0.33%
+rtconv SimdFft               2048   64        1.10     1.14     1.34    43.69    0.10%
+NativeFft (pffft)            2048   64        1.22     1.24     1.48    18.13    0.11%
+zldsp-fft                    2048   64        1.62     1.67     2.11   121.30    0.16%
+
+MicroFft                     16384  64        6.02     6.77    10.37   363.73    0.78%
+rtconv SimdFft               16384  64        5.41     6.03     8.46    59.53    0.63%
+NativeFft (pffft)            16384  64        5.90     6.82    13.36   363.11    1.00%
+zldsp-fft                    16384  64        5.83     6.26     9.84    79.04    0.74%
+
+MicroFft                     16384  256       9.35    10.63    25.79   584.38    0.48%
+rtconv SimdFft               16384  256       6.58     7.76    19.08   487.27    0.36%
+NativeFft (pffft)            16384  256       6.68     7.17    11.78    82.20    0.22%
+zldsp-fft                    16384  256       7.34     8.36    18.60   286.53    0.35%
+
+MicroFft                     48000  256      20.69    24.09    69.90   906.42    1.31%
+rtconv SimdFft               48000  256      18.20    21.10    61.02   268.74    1.14%
+NativeFft (pffft)            48000  256      18.12    20.40    47.74   314.19    0.90%
+zldsp-fft                    48000  256      18.66    21.73    61.80   356.44    1.16%
+
+MicroFft                     48000  1024     39.42    46.34   122.44  2014.54    0.57%
+rtconv SimdFft               48000  1024     26.14    30.87    77.16  1580.83    0.36%
+NativeFft (pffft)            48000  1024     30.45    33.56    97.21  1928.69    0.46%
+zldsp-fft                    48000  1024     33.83    35.34    98.82   358.76    0.46%
+
+MicroFft                     48000  4096    110.60   126.28   294.73  1511.59    0.35%
+rtconv SimdFft               48000  4096     60.02    67.47   173.22   517.87    0.20%
+NativeFft (pffft)            48000  4096     52.38    58.36   130.69   396.33    0.15%
+zldsp-fft                    48000  4096     66.33    88.85   142.64 11006.69    0.17%
+
+=== 3. HybridConvolver (host_block=32, IR=16384/65536, us/block, 48kHz) ===
+Backend                      IR     Mode    med(us)     mean  p99(us)  max(us)   p99%DL
+MicroFft                     16384  BURST      1.18     3.83    11.22   948.99    1.68%
+rtconv SimdFft               16384  BURST      1.17     2.98     8.30    81.77    1.24%
+NativeFft (pffft)            16384  BURST      0.99     3.06    10.03   388.14    1.50%
+zldsp-fft                    16384  BURST      1.08     3.22    10.70   545.73    1.61%
+
+MicroFft                     16384  SPREAD     3.23     4.17     8.51  2070.90    1.28%
+rtconv SimdFft               16384  SPREAD     2.66     2.99     4.81   320.42    0.72%
+NativeFft (pffft)            16384  SPREAD     2.68     3.17     4.90   212.26    0.73%
+zldsp-fft                    16384  SPREAD     2.71     3.29     5.26   314.39    0.79%
+
+MicroFft                     65536  SPREAD     4.05     6.84    48.76   640.99    7.31%
+rtconv SimdFft               65536  SPREAD     4.12     7.14    71.63  1803.71   10.74%
+NativeFft (pffft)            65536  SPREAD     4.05     5.61    37.00   571.64    5.55%
+zldsp-fft                    65536  SPREAD     3.95     4.56    10.62   123.54    1.59%
+
+=== 4. NonUniformConvolver (host_block=32, IR=16384, Gardner stages D32/32/128/512/2048, us/block) ===
+MicroFft (monolithic)        16384  NUPC       3.09     5.80    66.50   276.00    9.97%
+rtconv SimdFft (staged)      16384  NUPC       2.85     4.05    29.29   277.20    4.39%
+NativeFft pffft (mono)       16384  NUPC       3.28     4.38    32.81   182.89    4.92%
+zldsp-fft (monolithic)       16384  NUPC       2.77     6.65    39.02  9632.81    5.85%

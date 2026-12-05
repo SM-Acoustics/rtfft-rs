@@ -1,0 +1,85 @@
+<!--
+SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+SPDX-License-Identifier: MPL-2.0
+-->
+
+# Benchmarks: `rtfft` (`SimdFft`) vs `NativeFft (pffft)` vs `zldsp-fft-rs` vs `MicroFft`
+
+> Empirical host and device timings on non-real-time OSes (Linux x86_64 and rooted Android aarch64), not formal WCET proofs.
+
+## Test Setup
+
+- **Backends compared**:
+  - `SimdFft` (`rtfft` / `rtconv-simd` `8fa41c8`): pure safe `#![no_std]` Rust (`fearless_simd 1.3.0`), Stockham auto-sort radix-4/8 over `N/2` split-complex SoA, `1/N`-normalized inverse, zero `alloc`, staged FFT supported.
+  - `NativeFft` (`rtconv-kernels-native`, vendored `pffft v1.3.2` C): SSE1 (`4 lanes`, `-mno-fma -ffp-contract=off`) on x86_64; NEON (`4 lanes`) on aarch64. Measured both through `FftBackend` (SoA conversion + `1/N` normalization) and raw `Setup::transform` (`Ordered` / `Unordered`, unnormalized).
+  - `zldsp-fft-rs` (`SalatielBM22/zldsp-fft-rs`): safe `#![no_std]` + `alloc` Rust port of `zldsp_fft` (`fearless_simd 1.3.0`), `f32x4` vector width even under `Avx2`, `Rfft<f32>` (`N/2` scaling). Measured both through `FftBackend` (`2/N` normalization) and direct `Rfft::forward_soa`/`backward_soa` (unscaled).
+  - `MicroFft` (`microfft 0.6.0`): `#![no_std]` scalar radix-2 baseline.
+- **Correctness gate**: every run verified differential equivalence before timing (`UniformConvolver max_diff`: `SimdFft vs NativeFft = 2.15e-6`, `SimdFft vs zldsp-fft = 1.67e-6`).
+- **Machines**:
+  1. **x86_64**: AMD Ryzen 3 PRO 2300U (`fearless_simd::Avx2+FMA`). Raw log: [ryzen-x86_64.txt](benchmarks/ryzen-x86_64.txt).
+  2. **ARM64**: Moto G53 5G (`SM4350`, Kryo 460 Gold `cpu7` @ 2.21 GHz via `taskset 80` under `su`, `fearless_simd::Neon`). Raw log: [moto-g53-aarch64.txt](benchmarks/moto-g53-aarch64.txt).
+
+---
+
+## 1. x86_64 — AMD Ryzen 3 PRO 2300U
+
+### Standalone Real FFT (`ns/call`, median)
+
+| N | `MicroFft` | `SimdFft` (SSE4.2) | `SimdFft` (AVX2) | `NativeFft` (pffft) | `pffft` (Ordered) | `pffft` (Unordered) | `zldsp-fft` (Backend) | `zldsp-fft` (Direct) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 413.8 | 196.0 | 170.7 | 271.0 | 195.4 | 166.7 | 180.2 | **152.3** |
+| 128 | 940.1 | 438.9 | 359.3 | 467.3 | 399.1 | **301.2** | 506.2 | 492.1 |
+| 256 | 1955.7 | 665.5 | 643.8 | 791.8 | 600.9 | **523.8** | 975.3 | 935.2 |
+| 512 | 4104.4 | 1387.5 | 1206.5 | 1519.0 | 1102.2 | **941.0** | 1913.8 | 1888.1 |
+| 1024 | 9134.1 | 2691.2 | 2383.0 | 2752.2 | 2225.2 | **1910.8** | 3931.5 | 3850.9 |
+| 2048 | 19288.6 | 5908.5 | 5243.1 | 6250.9 | 4690.5 | **4536.6** | 8819.1 | 8422.1 |
+| 4096 | 39054.0 | 12951.5 | 11148.0 | 13914.0 | 10811.0 | **9877.5** | 17872.5 | 19451.5 |
+| 8192 | 83895.0 | 39356.5 | 31835.5 | 28390.5 | 25223.5 | **22980.0** | 41199.5 | 40862.5 |
+| 16384 | 175164.5 | 89032.0 | 74101.0 | 60651.0 | 59473.5 | **47710.0** | 93063.0 | 81251.0 |
+
+### Convolver Integration (`rtconv-simd`, 48 kHz, `µs/block`)
+
+| Engine | IR | `B` / Mode | `MicroFft` (`med`/`p99`) | `SimdFft` (`med`/`p99`) | `NativeFft` (`med`/`p99`) | `zldsp-fft` (`med`/`p99`) |
+|---|---:|---|---:|---:|---:|---:|
+| `UniformConvolver` | 2048 | 64 | 1.71 / 4.34 | **1.10** / **1.34** | 1.22 / 1.48 | 1.62 / 2.11 |
+| `UniformConvolver` | 16384 | 64 | 6.02 / 10.37 | **5.41** / **8.46** | 5.90 / 13.36 | 5.83 / 9.84 |
+| `UniformConvolver` | 16384 | 256 | 9.35 / 25.79 | **6.58** / 19.08 | 6.68 / **11.78** | 7.34 / 18.60 |
+| `UniformConvolver` | 48000 | 256 | 20.69 / 69.90 | 18.20 / 61.02 | **18.12** / **47.74** | 18.66 / 61.80 |
+| `UniformConvolver` | 48000 | 1024 | 39.42 / 122.44 | **26.14** / **77.16** | 30.45 / 97.21 | 33.83 / 98.82 |
+| `UniformConvolver` | 48000 | 4096 | 110.60 / 294.73 | 60.02 / 173.22 | **52.38** / **130.69** | 66.33 / 142.64 |
+| `HybridConvolver` | 16384 | `BURST` | 1.18 / 11.22 | 1.17 / **8.30** | **0.99** / 10.03 | 1.08 / 10.70 |
+| `HybridConvolver` | 16384 | `SPREAD` | 3.23 / 8.51 | **2.66** / **4.81** | 2.68 / 4.90 | 2.71 / 5.26 |
+| `NonUniformConvolver` | 16384 | `D32..2048` | 3.09 / 66.50 | 2.85 / **29.29** (staged) | 3.28 / 32.81 | **2.77** / 39.02 |
+
+---
+
+## 2. ARM64 — Moto G53 5G (`SM4350`, `cpu7` @ 2.21 GHz, NEON)
+
+### Standalone Real FFT (`ns/call`, median)
+
+| N | `MicroFft` | `SimdFft` (NEON) | `NativeFft` (pffft) | `pffft` (Ordered) | `pffft` (Unordered) | `zldsp-fft` (Backend) | `zldsp-fft` (Direct) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 712.9 | 275.1 | 296.2 | 232.8 | **200.2** | 278.3 | 265.3 |
+| 128 | 1477.8 | 563.2 | 566.4 | 432.9 | **382.4** | 706.4 | 693.3 |
+| 256 | 3126.6 | 1030.3 | 1041.7 | 804.0 | **699.9** | 1432.3 | 1393.2 |
+| 512 | 6743.2 | 2306.3 | 2050.8 | 1691.1 | **1503.9** | 3170.6 | 3116.9 |
+| 1024 | 14485.6 | 4570.4 | 4160.1 | 3457.0 | **3092.4** | 6699.1 | 6555.9 |
+| 2048 | 31100.4 | 10397.2 | 9492.1 | 7597.5 | **6875.0** | 14791.6 | 14564.0 |
+| 4096 | 67682.0 | 21589.0 | 20286.5 | 16015.5 | **14583.5** | 32161.5 | 31536.0 |
+| 8192 | 144088.5 | 50234.5 | 45807.5 | 37604.5 | **34193.0** | 70312.5 | 68776.0 |
+| 16384 | 309401.0 | 108645.5 | 108906.5 | 92499.5 | **85130.5** | 156224.5 | 154999.5 |
+
+### Convolver Integration (`rtconv-simd`, 48 kHz, `µs/block`)
+
+| Engine | IR | `B` / Mode | `MicroFft` (`med`/`p99`) | `SimdFft` (`med`/`p99`) | `NativeFft` (`med`/`p99`) | `zldsp-fft` (`med`/`p99`) |
+|---|---:|---|---:|---:|---:|---:|
+| `UniformConvolver` | 2048 | 64 | 2.55 / 2.66 | **1.61** / **1.67** | **1.61** / **1.67** | 1.77 / 1.82 |
+| `UniformConvolver` | 16384 | 64 | 15.68 / 16.93 | **14.64** / **15.89** | 14.69 / 16.30 | 14.84 / 16.25 |
+| `UniformConvolver` | 16384 | 256 | 21.88 / 24.79 | 17.19 / 21.46 | **16.93** / **18.33** | 18.49 / 20.26 |
+| `UniformConvolver` | 48000 | 256 | 65.21 / 83.91 | 60.94 / 76.41 | **59.69** / **74.01** | 61.67 / 75.36 |
+| `UniformConvolver` | 48000 | 1024 | 76.30 / 96.20 | 55.00 / 69.06 | **53.75** / **68.54** | 58.85 / 74.01 |
+| `UniformConvolver` | 48000 | 4096 | 224.06 / 271.20 | 132.13 / 167.03 | **125.31** / **152.92** | 151.15 / 192.03 |
+| `HybridConvolver` | 16384 | `BURST` | 1.25 / 18.80 | 1.25 / **16.46** | **1.20** / 16.56 | 1.25 / 17.29 |
+| `HybridConvolver` | 16384 | `SPREAD` | 5.62 / 6.36 | **5.62** / **6.09** | 5.62 / 6.20 | 5.73 / 6.25 |
+| `HybridConvolver` | 65536 | `SPREAD` | 7.76 / 20.62 | **7.71** / 10.68 | 7.76 / **9.84** | **7.71** / 12.34 |
+| `NonUniformConvolver` | 16384 | `D32..2048` | 3.07 / 112.86 | **2.60** / 54.01 (staged) | **2.60** / **52.24** | **2.60** / 66.98 |

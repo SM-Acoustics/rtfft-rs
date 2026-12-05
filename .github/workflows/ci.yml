@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+# SPDX-License-Identifier: MPL-2.0
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, Clippy, Docs & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --no-default-features -- -D warnings
+      - run: cargo clippy --no-default-features --features compact-fft-rom -- -D warnings
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
+      - run: cargo test
+      - run: cargo test --features std
+      - run: cargo test --features compact-fft-rom
+      - run: cargo test --all-features
+
+  nostd:
+    name: Embedded no_std Check (thumbv7em + riscv32imac + aarch64-none)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf, riscv32imac-unknown-none-elf, aarch64-unknown-none
+      - run: cargo check --no-default-features --target thumbv7em-none-eabihf
+      - run: cargo check --no-default-features --features compact-fft-rom --target thumbv7em-none-eabihf
+      - run: cargo check --no-default-features --target riscv32imac-unknown-none-elf
+      - run: cargo check --no-default-features --target aarch64-unknown-none
