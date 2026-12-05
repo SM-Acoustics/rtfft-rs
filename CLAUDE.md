@@ -19,34 +19,25 @@ SPDX-License-Identifier: MPL-2.0
 - Every added/edited file needs SPDX `MPL-2.0` headers (REUSE compliant). Never push directly to `main`.
 
 ## Current Workspace State (2026-12-05)
-- `perf/neon-stockham-and-cache-opt` (`390bc4ef`): **PR #1 open & CI green** (SoA Stockham + native `fmls`, L1d tiling `s = 16/32/64`, bounds-check elision). Pinned by `SM-Acoustics/rtconv-simd#65` (16/16 CI green).
-- `exp/aosoa4-scratch` (`0103c70`, pushed to `origin/exp/aosoa4-scratch`; AVX2 regression fixed, all gates PASS on both devices):
-  - **Dispatch:** NEON, SSE4.2, **AVX2+FMA** and WASM128 all run AoSoA-4 (`f32x4`). AoSoA-8 (`f32x8`) stays oracle-tested but `#[cfg(test)]`: on Zen 1 it lost at every `N`, even with the `s = 4` stage on 4-lane halves and contiguous 8-lane twiddles (`+12..21%` at `N = 512..2048`). Re-measure on full-width AVX2 (Zen 2+, Haswell+) before dispatching it.
-  - **Root cause of the old `+57..+91%` (even `log2(M)`):** `[f32x8; 8].map(|v| v.split())` in `stage_s4_half_aosoa8`. On `x86_64-pc-windows-msvc` (LLVM 23) std's `#[inline]` `core::array::try_map` was outlined *without* `avx2,fma`: 1 call + 8 out-of-line `split_f32x8` kernel calls + 256 B `memcpy` per butterfly (fixed in H5; rule: no `array::map`/`from_fn` on SIMD values).
-  - **x86 128-bit `neg` never folds:** stdarch's `_mm_xor_ps` is an `i64x2` xor, so `f32x4::neg` stays a `vxorps` (no `vfnmadd`/`subps`). Use `mul_diff!` (`p.mul_sub(q, a * b)` on x86, `(-a).mul_add` elsewhere) (H7).
-  - **Twiddle ROM is 64 B aligned** (`CacheAligned`): 4 B-aligned statics made Zen 1 timings swing `~10%` build to build (split 128-bit twiddle loads) (H8).
-  - **SalatielPC (Zen 1, `run_zen1_ab.py --rounds 9`, `0103c70` vs `390bc4e`, min over rounds, 2 runs):**
-    - AVX2: `-1.7%` (64), `-2.8%` (128), `+1.1%` (256), `+0.9..1.2%` (512), `+3.6%` (1024), `-2.3..-2.6%` (2048), `-3.0..-3.4%` (4096), **`-25.0..-30.2%`** (8192), **`-34.8..-35.1%`** (16384).
-    - SSE4.2: `-4.5..-6.0%` (64), `-9.4..-13.4%` (128), `-3.8..-12.4%` (256), `-2.7%` (512), `0..-2.5%` (1024), `-1.7..-6.1%` (2048), `-6.6%` (4096), **`-33.1..-33.2%`** (8192), **`-36.1..-41.0%`** (16384).
-  - **Cortex-A78 (`taskset 80`, 11 interleaved rounds, `0103c70` vs `161a88f`):** `-0.1..-3.2%` at every `N` (identical per-loop instruction profile; only data alignment / placement changed). The `161a88f` A78 results vs `NativeFft` (`pffft` NEON) therefore still hold: `-18.1%` (64), `-9.0%` (256), `-5.4%` (4096), `-13.8%` (16384), tie at 1024.
+- `main` = `55b1fca` (merge of PR #2 `exp/aosoa4-scratch`: AoSoA-4 Stockham, `TW_R4_PKT`, H1..H8, debug `inline(always)` gate `48ee92e`). PR #1 (`perf/neon-stockham-and-cache-opt`, `390bc4ef`) closed as superseded. `SM-Acoustics/rtconv-simd#65` merged (`89532ad`, pins `rtfft` `rev = 55b1fca`). The crate stays at `version = "0.1.0"` (no tags, no releases).
+- `perf/x86-pass0-r8-spills` (PR #3, closes #3): `pass0_r8_*_half` load the even DFT-4 inputs first and `st_8pkts` stores `r0..3 | i0..3` before transposing `r4..7 | i4..7` -> R8 pass-0 spills `8+8 -> 5+5` (fwd) and `6+6 -> 5+5` (inv) in the Windows `.s` (`149` insns/iter, was `155`). Zen 1 AVX2 `N = 1024`: `+3.6% -> +1.8%` vs `390bc4e` (`-1.7..-2.3%` vs `55b1fca`, 3 runs); A78 unchanged.
+- **Kernel facts (see memory / `src/simd_fft_aosoa.rs` docs):**
+  - **Dispatch:** NEON, SSE4.2, **AVX2+FMA** and WASM128 all run AoSoA-4 (`f32x4`). AoSoA-8 (`f32x8`) stays oracle-tested but `#[cfg(test)]`: on Zen 1 it lost at every `N` (`+12..21%` at `N = 512..2048`). Re-measure on full-width AVX2 (Zen 2+, Haswell+) before dispatching it. AVX-512 (`LEN == 16`) runs the SoA Stockham kernel.
+  - **No `array::map` / `from_fn` on SIMD values:** on `x86_64-pc-windows-msvc` (LLVM 23) `core::array::try_map` was outlined *without* `avx2,fma` (old `+57..+91%`).
+  - **x86 128-bit `neg` never folds:** use `mul_diff!` (`p.mul_sub(q, a * b)` on x86, `(-a).mul_add` elsewhere).
+  - **Twiddle ROM is 64 B aligned** (`CacheAligned`): 4 B-aligned statics made Zen 1 timings swing `~10%` build to build.
+  - **R8 pass 0 floor on x86:** 16 vectors are live when the last input arrives, so 16 xmm cannot avoid every spill; LLVM's pre-RA scheduler sinks the `1/sqrt(2)` multiplies to their uses whatever the source order (odd-first and FMA-output variants also gave 5 spills).
+  - **Scalar path** (`SimdBackend::scalar()` and every `Level::Fallback` target, e.g. `riscv32imafc`, `thumbv7em`): SoA Stockham `*_scalar` kernels in `simd_fft_stockham.rs`. `f32::mul_add` does not exist in stable `no_std` (`core` lacks it; `libm::fmaf` is software outside aarch64/x86/wasm32), so no `fmadd.s`/`vfma.f32` can be emitted there from safe stable Rust.
 
 ## Remote x86-64 Benchmark Harness (`SalatielPC` via Desktop Commander Remote MCP)
 - **Device:** `SalatielPC` (`deviceId: "afa1bfec-8de1-4a7d-9af2-b4687547f196"`, Windows 11 PowerShell, AMD Ryzen 3 PRO 2300U Zen 1).
-- **Repo checkout:** `C:\Users\SALATIEL-NHPR3\Projetos\rtfft-rs` (on `exp/aosoa4-scratch`).
-- **Prebuilt baseline (`390bc4e`) & reusable A/B runner:**
-  `C:\Users\SALATIEL-NHPR3\AppData\Local\Temp\rtfft-ab-bins\run_zen1_ab.py`
-  - After pushing to `origin/exp/aosoa4-scratch`, run on `SalatielPC`:
-    ```powershell
-    python C:\Users\SALATIEL-NHPR3\AppData\Local\Temp\rtfft-ab-bins\run_zen1_ab.py --rounds 9
-    ```
-  - Automatically fetches `origin/exp/aosoa4-scratch`, builds `HEAD` without dirtying git, pins affinity to CPU 2 (`0x4`), runs interleaved AB/BA rounds against the prebuilt `bench_390bc4e.exe` for both **AVX2** and **SSE4.2**, prints median deltas + min/max range, and saves raw CSV.
-  - **Noise is one-sided (throttling, background sync): whole rounds can run 2-8x slower, so median per-round deltas can swing +-10%.** Read the min over rounds: `python minstat.py zen1_ab_<sha>.csv` (same folder).
-  - Multi-variant A/B without touching the checkout: `python ab_build2.py <label> <git-ref> [--patch f.patch] [--revert <sha>] [--sed "path:old=>new"] [--asm]` (git worktree; `--asm` saves `asm_<label>.s`), then `python ab_multi.py run --rounds 9 390bc4e <label> ...` and `python minstat.py ab_multi_<labels>.csv`. Per-loop asm audit: `python loops_s.py asm_<label>.s <symbol-substring> 30`.
+- **Repo checkout:** `C:\Users\SALATIEL-NHPR3\Projetos\rtfft-rs`. Tools and prebuilt benches live in `C:\Users\SALATIEL-NHPR3\AppData\Local\Temp\rtfft-ab-bins` (`bench_390bc4e.exe`, `bench_m55.exe` = `main` `55b1fca`, ...).
+- **A/B any pushed ref (checkout untouched):** `python ab_build2.py <label> <git-ref> [--patch f.patch] [--revert <sha>] [--sed "path:old=>new"] [--asm]` (git worktree; `--asm` saves `asm_<label>.s`), then `python ab_multi.py run --rounds 9 390bc4e m55 <label> ...` (first label = baseline; pinned to CPU 2, rotated interleaved order, AVX2 + SSE4.2) and `python minstat.py ab_multi_<labels>.csv`. Per-loop asm audit: `python loops_s.py asm_<label>.s <symbol-substring> 30`. (`run_zen1_ab.py --rounds 9` still works but only fetches the deleted `origin/exp/aosoa4-scratch`.)
+- **Noise is one-sided (throttling, background sync): whole rounds can run 2-8x slower, so median per-round deltas can swing +-10%, and a whole run can be off by ~15% at one `N`.** Read the min over rounds and repeat the run before trusting an outlier.
 
 ## Next Steps
-1. Open PR #2 (`exp/aosoa4-scratch` -> `main`) by hand after review; then bump the `rtfft` pin in `SM-Acoustics/rtconv-simd#65`.
-2. Open item: AVX2 `N = 1024` is `+3.6%` vs `390bc4e` on Zen 1 (target `<= +2%`). The R8 pass 0 is store-bound there (16 data + 8 spill stores per iteration; Zen 1 retires 1 store/cycle).
-3. If a Zen 2+ / Haswell+ host appears: A/B AoSoA-8 (`rfft_forward_aosoa8`, test-only) vs AoSoA-4 + FMA before changing the AVX2 dispatch.
+1. PR #3 (`perf/x86-pass0-r8-spills`): merge after CI is green; then PR #4 (scalar FPU path, `perf/scalar-fpu-dit-fma`) and PR #5 (AoSoA-8 on full-width AVX2 via a `workflow_dispatch` job, `perf/avx2-fullwidth-aosoa8-eval`, closes #4).
+2. After each merge to `main`: `SM-Acoustics/rtconv-simd` only needs a new `rtfft` `rev` if it wants the speed-up; `rom_table_bytes()` is unchanged (`163,616 B` / `16,388 B`).
 
 ## Mandatory Verification Commands
 ```sh
@@ -61,7 +52,7 @@ cargo test --release --all-features
 cargo test --release --features "std,microfft-fallback"
 cargo test --release --features "std,compact-fft-rom"
 
-# Remote SalatielPC x86-64 (after git push origin exp/aosoa4-scratch)
+# Remote SalatielPC x86-64 (after git push origin <branch>)
 # cargo test --release --features std --lib aosoa8 -- --nocapture
-# python C:\Users\SALATIEL-NHPR3\AppData\Local\Temp\rtfft-ab-bins\run_zen1_ab.py --rounds 9
+# python ab_build2.py <label> origin/<branch>; python ab_multi.py run --rounds 9 390bc4e m55 <label>
 ```
