@@ -33,8 +33,21 @@ jobs:
       - run: cargo clippy --no-default-features -- -D warnings
       - run: cargo clippy --no-default-features --features compact-fft-rom -- -D warnings
       - run: cargo clippy --no-default-features --features q31 -- -D warnings
+      - run: cargo clippy --no-default-features --features q31,std -- -D warnings
       - run: cargo clippy --no-default-features --features q15 -- -D warnings
+      - run: cargo clippy --no-default-features --features q15,std -- -D warnings
       - run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Verify q31,std and q15,std dependency isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          for feat in q31,std q15,std; do
+            tree="$(cargo tree --no-default-features --features "$feat")"
+            if grep -E 'fearless_simd|libm' <<<"$tree"; then
+              echo "ERROR: $feat pulled fearless_simd or libm"
+              exit 1
+            fi
+          done
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features --features q31
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features --features q15
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features std
@@ -44,6 +57,7 @@ jobs:
       - run: cargo test --features std
       - run: cargo test --features compact-fft-rom
       - run: cargo test --no-default-features --features q31
+      - run: cargo test --no-default-features --features q31,std
       - run: cargo test --no-default-features --features q15
       - run: cargo test --all-features
       - run: cargo test --release --all-features
