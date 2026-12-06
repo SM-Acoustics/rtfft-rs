@@ -1,6 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 # SPDX-License-Identifier: MPL-2.0
 
+[workspace]
+members = [".", "crates/rtfft-bench"]
+default-members = ["."]
+resolver = "2"
+
 [package]
 name = "rtfft"
 version = "0.1.0"
@@ -19,14 +24,16 @@ path = "src/lib.rs"
 
 [features]
 default = []
-# Enables runtime CPU feature detection (`SimdBackend::detect()`) via `fearless_simd/std`.
+# Enables runtime CPU feature detection (`Backend::auto()`) via `fearless_simd/std`.
 std = ["fearless_simd/std"]
 # Compact 16,388 B single quarter-wave twiddle ROM for Flash-constrained FPU MCUs,
 # replacing the default 163,616 B ROM (65,504 B per-stage W1 tables + 98,112 B packed
 # Radix-4 TW_R4_PKT).
 compact-fft-rom = []
-# Opt-in scalar `microfft 0.6.0` fallback backend (`MicroFft`). Off by default.
+# Opt-in scalar `microfft 0.6.0` fallback engine (`MicroFft`). Off by default.
 microfft-fallback = ["dep:microfft"]
+# Internal benchmark-only hook exposing un-dispatched kernels to `crates/rtfft-bench`.
+__internal_bench = []
 
 [dependencies]
 fearless_simd = { version = "1.3.0", default-features = false, features = ["force_support_fallback", "libm"] }

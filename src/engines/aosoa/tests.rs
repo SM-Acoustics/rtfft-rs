@@ -12,7 +12,7 @@ use fearless_simd::{Fallback, Level, Simd, dispatch};
 use std::{println, vec, vec::Vec};
 
 /// Deterministic xorshift64 signal in `[-1, 1)`.
-pub(super) fn signal(n: usize, mut x: u64) -> Vec<f32> {
+fn signal(n: usize, mut x: u64) -> Vec<f32> {
     (0..n)
         .map(|_| {
             x ^= x << 13;
@@ -132,7 +132,7 @@ fn aosoa8_matches_f64_oracle_all_sizes() {
     let fb = check_w8(Fallback::new());
     let level = Level::try_detect().unwrap_or(Level::baseline());
     let best = dispatch!(level, simd => check_w8(simd));
-    let rom = crate::SimdFft::rom_table_bytes();
+    let rom = crate::RtFft::rom_bytes();
     println!("AoSoA-8 ROM {rom} B fallback (fwd_snr_min, inv_snr_min, parseval_max) = {fb:?}");
     println!("AoSoA-8 {level:?} (fwd_snr_min, inv_snr_min, parseval_max) = {best:?}");
 }

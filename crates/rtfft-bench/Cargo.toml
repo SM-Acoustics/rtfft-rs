@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "rtfft-bench"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+rtfft = { path = "../..", features = ["std", "microfft-fallback", "__internal_bench"] }
+fearless_simd = "1.3.0"
+realfft = "3.4"
+rustfft = "6.2"
+zldsp-fft = { git = "https://github.com/SalatielBM22/zldsp-fft-rs" }

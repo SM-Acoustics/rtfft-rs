@@ -2,3 +2,14 @@
 Cargo.lock
 **/*.rs.bk
 .DS_Store
+
+# Institutional policy: never track agent instructions, local handoffs, or secrets
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+*.local.md
+WO-*.md
+HANDOFF-*.md
+RT_AUDIT.md
+VALIDATION.md
+.env*

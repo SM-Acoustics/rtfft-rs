@@ -13,6 +13,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  agentic-guard:
+    name: Institutional Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/agentic_guard.py --self-test
+      - run: python3 scripts/agentic_guard.py --check-all
+
   check:
     name: Format, Clippy, Docs & Tests
     runs-on: ubuntu-latest
@@ -21,10 +29,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --check
+      - run: cargo fmt --all -- --check
       - run: cargo clippy --no-default-features -- -D warnings
       - run: cargo clippy --no-default-features --features compact-fft-rom -- -D warnings
       - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features std
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
       - run: cargo test
       - run: cargo test --features std

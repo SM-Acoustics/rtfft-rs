@@ -7,86 +7,119 @@ SPDX-License-Identifier: MPL-2.0
 
 **Allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` real SIMD FFT (`N = 64 ..= 16384`) in pure Rust**, powered by [`fearless_simd`](https://crates.io/crates/fearless_simd).
 
-Extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time audio plugins, embedded DSP firmware, and partitioned convolvers can use `SimdFft` standalone without pulling in convolution engines.
+Extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time audio plugins, embedded DSP firmware, and partitioned convolvers can run real-to-complex and `1/N`-normalized complex-to-real transforms directly without heap allocation or pulling in full convolution engines.
 
 ## Highlights
 
-- **Pure Safe Rust**: `#![no_std]`, `#![forbid(unsafe_code)]`, zero heap allocations (`alloc` is never used — not even at setup time).
-- **Competitive with C (`pffft`) and faster than `zldsp-fft-rs` & `microfft`**:
-  - **x86_64 (AMD Ryzen 3 PRO 2300U, AVX2+FMA)**: `SimdFft` beats `NativeFft` (vendored `pffft v1.3.2` SSE1 via `FftBackend`) across **`N = 64 ..= 4096`** (up to **1.59×** faster at `N=64`, **1.25×** at `N=4096`), outperforms `zldsp-fft-rs` across **every** size (up to **1.68×** faster on `FftBackend` roundtrip / **1.95×** on single-direction RFFT), and reaches **3.83×** over `microfft`.
-  - **x86_64 Zen 1, current AoSoA-4 + FMA engine vs the previous SoA engine (`390bc4e`)**: **-25..-35%** at `N = 8192..16384` (AVX2) and **-33..-41%** (SSE4.2), within -3.4..+3.6% at `N = 64..4096` (AVX2). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
-  - **ARM64 (Moto G53 5G / Snapdragon SM4350 Kryo 460 Gold `cpu7`, NEON)**: `SimdFft` matches or beats `NativeFft` (`pffft` NEON) at `N = 64..256` & `16384` (and stays within ~5–11% at `N = 512..8192`), beats `zldsp-fft-rs` by **25%–49%** (**1.25×–1.49×**) across `N = 128..16384`, and reaches **3.17×** over `microfft`.
-- **Auto-sort Stockham Radix-4 / Radix-8**: `N/2`-point complex split-complex (`SoA`) kernel with `f64`-derived IEEE-754 RNE twiddle ROM (`163,616 B` default = `65,504 B` per-stage tables + `98,112 B` packed Radix-4 `TW_R4_PKT` for the AoSoA-4 kernel, or `16,388 B` with `--features compact-fft-rom`).
-- **Zero-extra-RAM Time-Distributed Staged FFT**: `supports_staged_fft() == true` (`rfft_forward_step` / `rfft_inverse_step`) spreads large transforms across audio callbacks without extra scratch RAM.
-- **Opt-in Scalar Fallback**: `microfft` is **not** compiled by default; enable `--features microfft-fallback` only if you explicitly want `MicroFft`.
+- **Pure Safe `#![no_std]` Rust**: `#![forbid(unsafe_code)]`, zero heap allocations (`alloc` is never linked — not even during setup), `const`-constructible static plans (`RtFftPlan::baseline`), and `N`-float caller scratch (`scratch_len == N`).
+- **Auto-Sort Stockham Radix-4 / Radix-8 AoSoA Engine**: `N/2`-point split-complex (`SoA`) kernel with `f64`-derived IEEE-754 RNE twiddle ROM (`163,616 B` default 64-byte-aligned ROM = `65,504 B` per-stage `W^1` + `98,112 B` packed Radix-4 `TW_R4_PKT`; or `16,388 B` single quarter-wave table via `--features compact-fft-rom`).
+- **Measured Speedups Over Safe & FFTW-Derived Rust Libraries** (`crates/rtfft-bench`, `forward + normalized 1/N inverse`, `N = 64 ..= 16384`, roundtrip SNR `> 120 dB`):
+  - **x86-64 Zen 1 (`AMD Ryzen 3 PRO 2300U`, AVX2+FMA, `HOST_TESTED`)**: beats **`realfft` (`AoS+1/N`)** by **1.41×–1.84×** (`N = 128 ..= 16384`), **`zldsp-fft` (`SoA+1/N`)** by **1.74×–2.06×** (`N = 256 ..= 16384`), and **`microfft` (`SoA+1/N`)** by up to **4.12×** (`N = 1024`).
+  - **ARM64 (`Cortex-A78 cpu7`, NEON, `HOST_TESTED`)**: beats **`zldsp-fft`** by **1.36×–1.45×** (`N = 128 ..= 16384`), **`realfft`** by **1.37×–1.96×**, and **`microfft`** by up to **3.66×**.
+  - **ARM64 (`Moto G53 5G` / Snapdragon SM4350 Kryo 460 Gold `cpu7`, NEON, `DEVICE_VERIFIED`)**: beats **`zldsp-fft`** by **1.45×–1.68×** (`N = 128 ..= 16384`), **`realfft`** by **1.60×–1.78×**, and **`microfft`** by up to **3.56×**.
+- **Zero-Extra-RAM Staged Execution**: `plan.forward_step(...)` and `plan.inverse_step(...)` distribute large FFT stages across real-time audio callbacks in-place with zero extra scratch buffer.
+- **Opt-in Scalar Reference Fallback**: `microfft` is **not** compiled by default; enable `--features microfft-fallback` only if you want `MicroFft`.
 
 ---
 
-## Benchmarks (x86_64 & ARM64)
-
-Full methodology, convolver results (`UniformConvolver`, `HybridConvolver`, `NonUniformConvolver`), and raw captures are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md), [ryzen-x86_64.txt](docs/benchmarks/ryzen-x86_64.txt), and [moto-g53-aarch64.txt](docs/benchmarks/moto-g53-aarch64.txt).
-
-### Standalone Real FFT (`rfft_forward` + normalized `rfft_inverse`, median `ns/call`)
-
-#### x86_64 — AMD Ryzen 3 PRO 2300U (`SimdFft` AVX2+FMA, `pffft` SSE1, `zldsp-fft` Avx2/`f32x4`)
-
-| N | `MicroFft` (scalar) | `SimdFft` (`rtfft` AVX2) | `NativeFft` (`pffft` FftBackend) | `pffft` (raw Ordered) | `zldsp-fft-rs` (FftBackend) | `SimdFft` vs `MicroFft` |
-|---:|---:|---:|---:|---:|---:|---:|
-| 64 | 413.8 | **170.7** | 271.0 | 195.4 | 180.2 | 2.42× |
-| 128 | 940.1 | **359.3** | 467.3 | 399.1 | 506.2 | 2.62× |
-| 256 | 1955.7 | **643.8** | 791.8 | 600.9 | 975.3 | 3.04× |
-| 512 | 4104.4 | **1206.5** | 1519.0 | 1102.2 | 1913.8 | 3.40× |
-| 1024 | 9134.1 | **2383.0** | 2752.2 | 2225.2 | 3931.5 | 3.83× |
-| 2048 | 19288.6 | **5243.1** | 6250.9 | 4690.5 | 8819.1 | 3.68× |
-| 4096 | 39054.0 | **11148.0** | 13914.0 | 10811.0 | 17872.5 | 3.50× |
-| 8192 | 83895.0 | 31835.5 | **28390.5** | 25223.5 | 41199.5 | 2.64× |
-| 16384 | 175164.5 | 74101.0 | **60651.0** | 59473.5 | 93063.0 | 2.36× |
-
-#### ARM64 — Moto G53 5G (`SM4350`, Kryo 460 Gold `cpu7` @ 2.21 GHz, NEON 128-bit)
-
-| N | `MicroFft` (scalar) | `SimdFft` (`rtfft` NEON) | `NativeFft` (`pffft` FftBackend) | `pffft` (raw Ordered) | `zldsp-fft-rs` (FftBackend) | `SimdFft` vs `MicroFft` |
-|---:|---:|---:|---:|---:|---:|---:|
-| 64 | 712.9 | **275.1** | 296.2 | 232.8 | 278.3 | 2.59× |
-| 128 | 1477.8 | **563.2** | 566.4 | 432.9 | 706.4 | 2.62× |
-| 256 | 3126.6 | **1030.3** | 1041.7 | 804.0 | 1432.3 | 3.03× |
-| 512 | 6743.2 | 2306.3 | **2050.8** | 1691.1 | 3170.6 | 2.92× |
-| 1024 | 14485.6 | 4570.4 | **4160.1** | 3457.0 | 6699.1 | 3.17× |
-| 2048 | 31100.4 | 10397.2 | **9492.1** | 7597.5 | 14791.6 | 2.99× |
-| 4096 | 67682.0 | 21589.0 | **20286.5** | 16015.5 | 32161.5 | 3.14× |
-| 8192 | 144088.5 | 50234.5 | **45807.5** | 37604.5 | 70312.5 | 2.87× |
-| 16384 | 309401.0 | **108645.5** | 108906.5 | 92499.5 | 156224.5 | 2.85× |
-
----
-
-## Usage
+## Quick Start
 
 ```rust
-use rtfft::{FftBackend, FftSize, SimdBackend, SimdFft};
+use rtfft::{FftSize, RtFftPlan};
 
-// Call once at setup (`detect_or_baseline()` uses runtime detection under `std`
-// and falls back to `SimdBackend::baseline()` on `#![no_std]` targets).
-let backend = SimdBackend::detect_or_baseline();
-let fft = SimdFft::new(backend);
+// Call once at setup (`Backend::auto()` uses runtime CPU detection under `std`
+// and compile-time `Backend::baseline()` on pure `#![no_std]` targets).
+let plan = RtFftPlan::new(FftSize::N256);
 
-let size = FftSize::N256;
 let input = [0.5f32; 256];
-let mut spec_re = [0.0f32; 129]; // N / 2 + 1
-let mut spec_im = [0.0f32; 129];
+let mut spec_re = [0.0f32; FftSize::N256.bins()];        // N / 2 + 1 = 129
+let mut spec_im = [0.0f32; FftSize::N256.bins()];
 let mut output = [0.0f32; 256];
-let mut scratch = [0.0f32; 256]; // fft.scratch_len_f32(size) == N
+let mut scratch = [0.0f32; FftSize::N256.scratch_len()]; // N = 256
 
-fft.rfft_forward(size, &input, &mut spec_re, &mut spec_im, &mut scratch)?;
-fft.rfft_inverse(size, &spec_re, &spec_im, &mut output, &mut scratch)?;
+plan.forward(&input, &mut spec_re, &mut spec_im, &mut scratch)?;
+plan.inverse(&spec_re, &spec_im, &mut output, &mut scratch)?;
 # Ok::<(), rtfft::FftError>(())
 ```
 
-### Cargo Features
+### Multi-Size Engine (`RtFft`) & Progressive Staged Execution
+
+For non-uniform convolvers or dynamic graphs managing multiple block sizes, share one `RtFft` engine or execute in bounded steps with **zero scratch RAM**:
+
+```rust
+use rtfft::{FftSize, RtFft};
+
+let engine = RtFft::new();
+let plan = engine.plan(FftSize::N512);
+
+let input = [0.25f32; 512];
+let mut spec_re = [0.0f32; FftSize::N512.bins()];
+let mut spec_im = [0.0f32; FftSize::N512.bins()];
+let mut output = [0.0f32; 512];
+
+for step in 0..plan.forward_steps() {
+    let time_slice = if step == 0 { &input[..] } else { &[] };
+    plan.forward_step(step, time_slice, &mut spec_re, &mut spec_im)?;
+}
+
+let inv_steps = plan.inverse_steps();
+for step in 0..inv_steps {
+    let out_slice = if step + 1 == inv_steps { &mut output[..] } else { &mut [] };
+    plan.inverse_step(step, &mut spec_re, &mut spec_im, out_slice)?;
+}
+# Ok::<(), rtfft::FftError>(())
+```
+
+---
+
+## Multiplatform Benchmarks (`crates/rtfft-bench`)
+
+All libraries below are benchmarked in a unified workspace binary (`cargo run --release -p rtfft-bench --bin rtfft-bench -- --rounds 21`) under the exact same contract: **forward RFFT + normalized `1/N` inverse C2R returning `y ≈ x`**, pre-verified to roundtrip SNR `> 100 dB` (`> 120 dB` for `RtFftPlan`), interleaved rounds, **minimum `fwd + inv` in `ns/call`**.
+
+> Note on contract parity: **`pffft`** historical numbers (`Ordered` unnormalized / `FftBackend`-wrapped) are documented separately in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) because raw `pffft Ordered` omits split-complex `SoA` conversion and `1/N` normalization.
+
+### x86-64 Zen 1 — AMD Ryzen 3 PRO 2300U (`HOST_TESTED`, Windows 11, CPU 2 affinity)
+
+| N | `RtFftPlan` (AVX2+FMA) | `RtFftPlan` (SSE4.2) | `zldsp-fft` (`SoA+1/N`) | `realfft` (`AoS+1/N`) | `RtFftPlan` (Scalar) | `microfft` (`SoA+1/N`) | vs `realfft` |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 185.9 | **183.0** | 192.8 | 191.1 | 399.3 | 435.1 | 1.04× |
+| 128 | **328.9** | 353.7 | 511.9 | 365.2 | 789.6 | 940.6 | 1.11× |
+| 256 | **547.3** | 616.8 | 953.5 | 771.1 | 1703.5 | 1898.4 | 1.41× |
+| 512 | **1034.4** | 1197.7 | 1930.5 | 1643.0 | 3772.7 | 4020.3 | 1.59× |
+| 1024 | **2128.1** | 2395.3 | 3803.1 | 3459.4 | 7509.4 | 8757.8 | 1.63× |
+| 2048 | **4140.6** | 4906.2 | 8525.0 | 7631.2 | 17165.6 | 21571.9 | **1.84×** |
+| 4096 | **9006.2** | 10712.5 | 17631.2 | 16118.8 | 36568.8 | 39231.2 | 1.79× |
+| 8192 | **20312.5** | 22875.0 | 39437.5 | 34837.5 | 102487.5 | 82437.5 | 1.72× |
+| 16384 | **44525.0** | 48475.0 | 81950.0 | 76350.0 | 231550.0 | 171600.0 | 1.71× |
+
+### ARM64 — Moto G53 5G (`DEVICE_VERIFIED`) & Cortex-A78 (`HOST_TESTED`, NEON 128-bit)
+
+- **Moto G53 5G**: Snapdragon SM4350 Kryo 460 Gold `cpu7` (max `2.21 GHz`, `schedutil`), static `aarch64-unknown-linux-musl` binary pinned via `taskset 80`.
+- **Cortex-A78**: `cpu7` via `taskset 80` (`aarch64-linux-android`).
+
+| N | A78 `RtFftPlan` | A78 `zldsp-fft` | A78 `realfft` | A78 `microfft` | G53 `RtFftPlan` | G53 `zldsp-fft` | G53 `realfft` | G53 `microfft` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | **180.4** | 196.1 | 247.9 | 540.0 | **249.5** | 276.8 | 318.8 | 716.2 |
+| 128 | **349.0** | 473.4 | 610.7 | 1090.6 | **489.7** | 709.0 | 782.0 | 1480.0 |
+| 256 | **686.0** | 960.0 | 1321.5 | 2347.4 | **945.4** | 1426.0 | 1647.1 | 3038.3 |
+| 512 | **1482.0** | 2009.6 | 2761.4 | 5137.6 | **2030.4** | 3210.5 | 3485.9 | 6710.2 |
+| 1024 | **3048.1** | 4367.8 | 5949.5 | 10962.7 | **4145.5** | 6652.0 | 7360.9 | 14749.3 |
+| 2048 | **6617.8** | 9403.8 | 12644.2 | 23490.4 | **9132.5** | 15058.6 | 16072.6 | 31251.6 |
+| 4096 | **13923.1** | 20182.8 | 27269.2 | 50903.8 | **19108.1** | 31735.0 | 33889.9 | 66468.1 |
+| 8192 | **30317.4** | 43577.0 | 58336.6 | 107846.2 | **42174.4** | 70683.6 | 73593.8 | 144648.5 |
+| 16384 | **67538.5** | 96211.8 | 125788.5 | 228192.2 | **96510.5** | 152760.2 | 158645.8 | 307734.5 |
+
+Full min/median tables, `EPYC` & `Xeon` CI-runner AVX2/AVX-512 evaluations, embedded FPU ISA reports, and convolver integration metrics are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+---
+
+## Cargo Features
 
 | Feature | Default | Description |
 |---|---:|---|
-| `std` | No | Enables `SimdBackend::detect()` runtime CPU feature detection (`fearless_simd/std`). |
-| `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave twiddle table instead of the default `163,616 B` ROM (per-stage tables + packed `TW_R4_PKT`). |
-| `microfft-fallback` | No | Opt-in scalar `MicroFft` backend (`microfft 0.6.0`). |
+| `std` | No | Enables runtime CPU feature detection in `Backend::auto()` (`fearless_simd/std`). |
+| `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave twiddle table instead of the default `163,616 B` ROM. |
+| `microfft-fallback` | No | Opt-in scalar `MicroFft` engine (`microfft 0.6.0`). |
 
 ## License
 
