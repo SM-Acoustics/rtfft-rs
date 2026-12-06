@@ -89,35 +89,37 @@ jobs:
       - run: cargo check --no-default-features --features q15 --target thumbv6m-none-eabi
       - run: cargo check --no-default-features --features "f32,compact-fft-rom" --target riscv32imafc-unknown-none-elf
       - run: cargo check --no-default-features --features f32 --target aarch64-unknown-none
-      - name: Verify zero soft-float and zero f32 symbols on riscv32imac (q31 & q15)
+      - name: Verify embedded asm stack frames (<= 512 B), zero soft-float, zero hot-loop panics
         shell: bash
         run: |
           set -euo pipefail
+          python3 scripts/check-embedded-asm.py --self-test
           host="$(rustc -vV | sed -n 's/^host: //p')"
           llvm_nm="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-nm"
-          softfloat_re='(__(add|sub|mul|div|neg|pow)[sd]f[23]|__(eq|ne|lt|le|gt|ge|unord|cmp)[sd]f2|__float(un)?(si|di|ti)[sd]f|__fix(uns)?[sd]f(si|di|ti)|__extendsfdf2|__truncdfsf2|fearless_simd|RtFft|TW_COS_Q|TW_W1|TW_R4|\bf32\b|\bf64\b)'
+          softfloat_re='(__aeabi_[fd][A-Za-z0-9_]*|__(add|sub|mul|div|neg|pow)[sd]f[23]|__(eq|ne|lt|le|gt|ge|unord|cmp)[sd]f2|__float(un)?(si|di|ti)[sd]f|__fix(uns)?[sd]f(si|di|ti)|__extendsfdf2|__truncdfsf2|fearless_simd|RtFft|TW_COS_Q|TW_W1|TW_R4|\bf32\b|\bf64\b)'
 
-          for feat in q31 q15; do
-            cargo clean -p rtfft --target riscv32imac-unknown-none-elf --release
-            cargo rustc --lib --release --no-default-features --features "$feat" --target riscv32imac-unknown-none-elf -- --emit=asm,link
-            rlib="target/riscv32imac-unknown-none-elf/release/librtfft.rlib"
-            test -f "$rlib"
-            syms="$("$llvm_nm" -C "$rlib")"
-            if [[ "$feat" == "q31" ]]; then
-              grep -q "Q31FftPlan" <<<"$syms"
-              grep -q "TWIDDLE_COS_Q31_2048" <<<"$syms"
-            else
-              grep -q "Q15FftPlan" <<<"$syms"
-              grep -q "TWIDDLE_COS_Q_2048" <<<"$syms"
-            fi
-            if grep -E -- "$softfloat_re" <<<"$syms"; then
-              echo "ERROR: unexpected soft-float or f32 symbol in riscv32imac $feat rlib"
-              exit 1
-            fi
-            asm_files="$(find target/riscv32imac-unknown-none-elf/release -name "rtfft*.s")"
-            test -n "$asm_files"
-            if grep -E -- "$softfloat_re" $asm_files; then
-              echo "ERROR: unexpected soft-float or f32 reference in riscv32imac $feat asm"
-              exit 1
-            fi
+          for pair in "riscv32imac-unknown-none-elf:riscv" "thumbv6m-none-eabi:thumb"; do
+            target="${pair%%:*}"
+            arch="${pair##*:}"
+            for feat in q31 q15; do
+              cargo clean -p rtfft --target "$target" --release
+              cargo rustc --lib --release --no-default-features --features "$feat" --target "$target" -- --emit=asm,link
+              rlib="target/$target/release/librtfft.rlib"
+              test -f "$rlib"
+              syms="$("$llvm_nm" -C "$rlib")"
+              if [[ "$feat" == "q31" ]]; then
+                grep -q "Q31FftPlan" <<<"$syms"
+                grep -q "TWIDDLE_COS_Q31_2048" <<<"$syms"
+              else
+                grep -q "Q15FftPlan" <<<"$syms"
+                grep -q "TWIDDLE_COS_Q_2048" <<<"$syms"
+              fi
+              if grep -E -- "$softfloat_re" <<<"$syms"; then
+                echo "ERROR: unexpected soft-float or f32/f64 symbol in $target $feat rlib"
+                exit 1
+              fi
+              asm_files="$(find "target/$target/release" -name "rtfft*.s")"
+              test -n "$asm_files"
+              python3 scripts/check-embedded-asm.py --arch "$arch" --max-stack 512 --forbid-softfloat --check-hot-panics $asm_files
+            done
           done
