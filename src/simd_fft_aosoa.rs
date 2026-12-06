@@ -2084,8 +2084,9 @@ mod tests {
         println!("AoSoA-8 {level:?} (fwd_snr_min, inv_snr_min, parseval_max) = {best:?}");
     }
 
-    /// AoSoA-4 + FMA (dispatched) vs AoSoA-8 at the AVX2 level, forced even on AVX-512 hosts.
-    /// Rounds alternate the variant order; each cell is the median of 31 batches.
+    /// AoSoA-4 + FMA vs AoSoA-8 at the AVX2 level (forced even on AVX-512 hosts), plus the path
+    /// `SimdBackend::detect()` dispatches on this host (AVX-512: SoA Stockham). Rounds rotate the
+    /// variant order; each cell is the median of 31 batches.
     /// `cargo test --release --features std --lib aosoa8_vs_aosoa4_avx2 -- --ignored --nocapture`
     #[cfg(target_arch = "x86_64")]
     #[test]
@@ -2106,21 +2107,14 @@ mod tests {
             .or_else(|| std::env::var("PROCESSOR_IDENTIFIER").ok())
             .unwrap_or_else(|| "unknown".into());
         let rounds = 21;
-        // [log2n - 6][variant][round] = (fwd_ns, inv_ns)
-        let mut t = vec![
-            [
-                vec![(0.0f64, 0.0f64); rounds],
-                vec![(0.0f64, 0.0f64); rounds]
-            ];
-            9
-        ];
+        // [log2n - 6][variant: AoSoA-4, AoSoA-8, detect()][round] = (fwd_ns, inv_ns)
+        let v = vec![(0.0f64, 0.0f64); rounds];
+        let mut t = vec![[v.clone(), v.clone(), v]; 9];
         dispatch!(Level::Avx2(tok), simd => bench_rounds(simd, &mut t));
+        let best = crate::SimdBackend::detect().name();
+        println!("CPU: {cpu}; AoSoA-4/8 at Avx2 (forced), detect() = {best}; {rounds} rounds");
         println!(
-            "CPU: {cpu}; level Avx2 forced (detected {:?}); {rounds} rounds",
-            Level::try_detect()
-        );
-        println!(
-            "     N | AoSoA-4 fwd/inv ns (min) | AoSoA-8 fwd/inv ns (min) | W8 vs W4 min | median per-round"
+            "     N | AoSoA-4 fwd/inv ns (min) | AoSoA-8 fwd/inv ns (min) | W8 vs W4 min | median per-round | detect() fwd+inv | W8 vs detect()"
         );
         for (i, row) in t.iter().enumerate() {
             let min = |v: &[(f64, f64)]| {
@@ -2135,15 +2129,18 @@ mod tests {
                 .map(|(x, y)| ((y.0 + y.1) / (x.0 + x.1) - 1.0) * 100.0)
                 .collect();
             d.sort_by(f64::total_cmp);
+            let c = min(&row[2]);
             println!(
-                "{:>6} | {:>10.1} / {:>10.1} | {:>10.1} / {:>10.1} | {:>+11.1}% | {:>+15.1}%",
+                "{:>6} | {:>10.1} / {:>10.1} | {:>10.1} / {:>10.1} | {:>+11.1}% | {:>+15.1}% | {:>16.1} | {:>+13.1}%",
                 64usize << i,
                 a.0,
                 a.1,
                 b.0,
                 b.1,
                 ((b.0 + b.1) / (a.0 + a.1) - 1.0) * 100.0,
-                d[rounds / 2]
+                d[rounds / 2],
+                c.0 + c.1,
+                ((b.0 + b.1) / (c.0 + c.1) - 1.0) * 100.0
             );
         }
     }
@@ -2152,8 +2149,10 @@ mod tests {
     /// `vectorize` context of `S` (an outlined closure would lose `avx2,fma`).
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    fn bench_rounds<S: Simd>(simd: S, t: &mut [[Vec<(f64, f64)>; 2]]) {
+    fn bench_rounds<S: Simd>(simd: S, t: &mut [[Vec<(f64, f64)>; 3]]) {
         use super::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
+        use crate::{FftBackend, FftSize, SimdBackend, SimdFft};
+        let fft = SimdFft::new(SimdBackend::detect());
         use std::time::Instant;
         macro_rules! median_ns {
             ($calls:expr, $body:expr) => {{
@@ -2181,7 +2180,7 @@ mod tests {
                     vec![0.0f32; n],
                     vec![0.0f32; n],
                 );
-                for k in [r % 2, 1 - r % 2] {
+                for k in [r % 3, (r + 1) % 3, (r + 2) % 3] {
                     cell[k][r] = if k == 0 {
                         let f = median_ns!(calls, {
                             rfft_forward_aosoa4(simd, &x, &mut sr, &mut si, &mut sc, m);
@@ -2189,6 +2188,18 @@ mod tests {
                         });
                         let i = median_ns!(calls, {
                             rfft_inverse_aosoa4(simd, &sr, &si, &mut y, &mut sc, m);
+                            core::hint::black_box(&y);
+                        });
+                        (f, i)
+                    } else if k == 2 {
+                        let size = FftSize::ALL[i];
+                        let f = median_ns!(calls, {
+                            fft.rfft_forward(size, &x, &mut sr, &mut si, &mut sc)
+                                .unwrap();
+                            core::hint::black_box(&sr);
+                        });
+                        let i = median_ns!(calls, {
+                            fft.rfft_inverse(size, &sr, &si, &mut y, &mut sc).unwrap();
                             core::hint::black_box(&y);
                         });
                         (f, i)
