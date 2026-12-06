@@ -16,6 +16,9 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX // windows.h min/max macros break KFR and <algorithm>
+#endif
 #include <windows.h>
 static double bc_now_ns(void) {
     static LARGE_INTEGER f;
