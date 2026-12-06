@@ -142,6 +142,43 @@ At `N <= 128` Zen 1 deltas are placement, not the change: `N = 64` runs the same
 byte-identical AVX2 kernel gave `N = 64` forward `+27%` without and `-26%` with 64 B function alignment.
 AVX2 / SSE4.2 rows (aligned builds, code untouched): `-1.3..+1.5%` for `N >= 128`.
 
+### PR #7 (`perf/avx2-fullwidth-aosoa8-eval`, issue #4): AoSoA-8 vs AoSoA-4 + FMA at the AVX2 level
+
+`cargo test --release --features std --lib aosoa8_vs_aosoa4_avx2 -- --ignored --nocapture` forces
+`Level::Avx2` (even on AVX-512 hosts), rotates the variant order every round and reports the
+**minimum over 21 rounds** of `fwd + inv` (median of 31 batches per cell). GitHub-hosted runs:
+`.github/workflows/avx2-aosoa8-ab.yml` (3 `ubuntu-latest` jobs per run, CPU printed by the test);
+Zen 1: `aosoa8_ab.py` on `SalatielPC` (CPU 2). Cells: AoSoA-8 vs AoSoA-4 + FMA (negative = AoSoA-8 faster).
+`N = 64` runs the AoSoA-4 kernel in both columns (AoSoA-8 shortcut), so it shows the noise floor.
+
+| N | Zen 1 2300U (`Avx2`) | EPYC 7763 Zen 3 (`Avx2`) | EPYC 9V74 Zen 4 | EPYC 9V45 Zen 5 | Xeon 6975P-C | Xeon 8573C |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 | -1.1% | -10.0% | +0.5% | -1.4% | +1.4% | +0.2% |
+| 128 | +16.5% | +0.5% | +11.6% | +0.9% | +14.0% | +3.4% |
+| 256 | +9.7% | -7.9% | -10.7% | -14.0% | -9.5% | -8.1% |
+| 512 | +25.3% | -14.9% | -15.8% | -20.5% | -17.1% | -16.3% |
+| 1024 | +8.9% | -18.9% | -17.7% | -22.2% | -17.1% | -15.1% |
+| 2048 | +24.8% | -14.4% | -18.5% | -25.6% | -16.5% | -19.3% |
+| 4096 | +14.4% | -21.5% | -19.5% | -24.2% | -12.2% | -15.6% |
+| 8192 | +14.4% | -14.7% | -20.0% | -23.4% | +7.2% | +4.7% |
+| 16384 | +8.8% | -18.8% | -19.6% | -22.9% | +1.2% | +3.1% |
+
+Zen 1: 3 runs, `+9..+28%` at every `N >= 128` (column = last run). EPYC 9V74: 2 jobs within `1.5 pp`.
+All hosts except Zen 1 and the EPYC 7763 report AVX-512, so `SimdBackend::detect()` runs the SoA
+AVX-512 kernel there; AoSoA-8 (forced AVX2) vs that dispatched path (`detect()` timings include the
+public API's validation): Xeon 8573C `-12.4 / -2.0 / -5.1 / -0.5 / +5.1 / +7.2 / +0.6 / -8.9 / -6.4%`,
+EPYC 9V45 `-11.4 / +0.8 / -4.6 / +1.6 / -0.5 / +5.7 / -6.3 / -2.1 / -13.4%`, EPYC 9V74 (2 jobs)
+`-15.9 / -0.8 / -6.3 / -0.8 / +1.9 / -1.8 / -0.7 / -25.0 / -34.4%` (`N = 64..16384`).
+
+**Decision:** AVX2 keeps AoSoA-4 + FMA. AoSoA-8 wins clearly on full-width AVX2 (EPYC 7763: the
+only AVX2-only full-width runner) but regresses Zen 1 by up to `+28%`. Both are `Level::Avx2`, and
+separating them needs CPUID / feature heuristics through `core::arch` / `std::arch`, which the crate
+forbids. On AVX-512 hosts AoSoA-8 is not a clear win over the SoA kernel at `N <= 4096`; at `N = 8192..16384`
+it was faster on all three models (`-6..-34%`), a follow-up that needs its own A/B (AoSoA-8 under the
+`Avx512` token vs the SoA kernel called directly). AoSoA-8 stays
+`#[cfg(test)]` (oracle-tested, `0 B` extra ROM); re-run the workflow (`gh workflow run
+avx2-aosoa8-ab.yml`) if a safe discriminator appears in `fearless_simd`.
+
 ---
 
 ## 2. ARM64 — Moto G53 5G (`SM4350`, `cpu7` @ 2.21 GHz, NEON)
