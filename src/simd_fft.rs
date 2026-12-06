@@ -20,12 +20,12 @@
 
 use crate::arch_policy::use_aosoa4_for_lanes;
 use crate::backend::SimdBackend;
+use crate::engines::aosoa::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
 use crate::engines::scalar::{rfft_forward_scalar, rfft_inverse_scalar};
 use crate::engines::soa_wide::{rfft_forward_soa_wide, rfft_inverse_soa_wide};
 use crate::engines::staged::{staged_fwd_step, staged_inv_step};
 use crate::error::FftError;
 use crate::fft::{FftBackend, FftSize};
-use crate::simd_fft_aosoa::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
 use fearless_simd::{Simd, dispatch, prelude::*};
 use fearless_simd_macros::simd;
 

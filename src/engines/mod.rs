@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Internal FFT execution engines for `SimdFft`:
+//! - `aosoa`: AoSoA-`W` Stockham Radix-4/8 engine (NEON, SSE4.2, AVX2+FMA, WASM128).
 //! - `scalar`: pure scalar Stockham Radix-4/8 engine (`SimdBackend::scalar()`, `Fallback`, MCU).
 //! - `soa_wide`: wide SoA Stockham engine (AVX-512 `LEN == 16` and generic `Fallback`).
 //! - `staged`: zero-extra-RAM time-distributed DIT in-place engine (`rfft_*_step`).
 
+pub(crate) mod aosoa;
 pub(crate) mod scalar;
 pub(crate) mod soa_wide;
 pub(crate) mod staged;
