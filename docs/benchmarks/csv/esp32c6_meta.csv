@@ -1,0 +1,8 @@
+key,value
+cycle_counter,mpccr (CSR 0x7E2)
+mcycle_probe,illegal instruction (mtval 0xb0002573) on chip rev v0.2
+calibration_cycles_per_us,159.976
+cpu_mhz,160
+stack_peak_bytes,664
+contract_failures,0
+soft_float_calls,0 in rtfft plan paths (170 call sites to ROM libgcc all in harness SNR/stats/formatting)

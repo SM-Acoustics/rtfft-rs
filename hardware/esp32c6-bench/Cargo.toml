@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "esp32c6-bench"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+# Standalone: not a member of the root workspace (target riscv32imac-unknown-none-elf only).
+[workspace]
+
+[features]
+# Read the standard `mcycle` CSR once at boot to check whether the core implements it.
+probe-mcycle = []
+
+[dependencies]
+critical-section = "1.2.0"
+esp-alloc = { version = "0.11.0", features = ["esp32c6"] }
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32c6"] }
+esp-hal = { version = "1.2.3", features = ["esp32c6", "unstable"] }
+esp-println = { version = "0.18.0", default-features = false, features = ["esp32c6", "jtag-serial"] }
+libm = "0.2.16"
+rtfft = { path = "../..", default-features = false, features = ["q31", "q15"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 2
