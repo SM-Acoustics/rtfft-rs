@@ -38,8 +38,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: thumbv7em-none-eabihf, riscv32imac-unknown-none-elf, aarch64-unknown-none
+          targets: thumbv7em-none-eabihf, riscv32imac-unknown-none-elf, riscv32imafc-unknown-none-elf, aarch64-unknown-none
       - run: cargo check --no-default-features --target thumbv7em-none-eabihf
       - run: cargo check --no-default-features --features compact-fft-rom --target thumbv7em-none-eabihf
       - run: cargo check --no-default-features --target riscv32imac-unknown-none-elf
+      - run: cargo check --no-default-features --features compact-fft-rom --target riscv32imafc-unknown-none-elf
       - run: cargo check --no-default-features --target aarch64-unknown-none
