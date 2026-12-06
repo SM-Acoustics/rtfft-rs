@@ -36,18 +36,52 @@ pub(crate) fn probe_avx2_wide(level: Level) -> bool {
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn run_avx2_probe(tok: fearless_simd::Avx2) -> bool {
-    use fearless_simd::dispatch;
-    dispatch!(Level::Avx2(tok), simd => measure_n1024(simd))
+#[fearless_simd_macros::simd]
+fn run_aosoa4_batch<S: fearless_simd::Simd>(
+    simd: S,
+    x: &[f32],
+    sr: &mut [f32],
+    si: &mut [f32],
+    y: &mut [f32],
+    sc: &mut [f32],
+    iters: usize,
+) {
+    use crate::engines::aosoa::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
+    use std::hint::black_box;
+    const M: usize = 512;
+    for _ in 0..iters {
+        rfft_forward_aosoa4(simd, x, sr, si, sc, M);
+        black_box(&*sr);
+        rfft_inverse_aosoa4(simd, sr, si, y, sc, M);
+        black_box(&*y);
+    }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[inline(always)]
-fn measure_n1024<S: fearless_simd::Simd>(simd: S) -> bool {
-    use crate::engines::aosoa::{
-        rfft_forward_aosoa4, rfft_forward_aosoa8, rfft_inverse_aosoa4, rfft_inverse_aosoa8,
-    };
+#[fearless_simd_macros::simd]
+fn run_aosoa8_batch<S: fearless_simd::Simd>(
+    simd: S,
+    x: &[f32],
+    sr: &mut [f32],
+    si: &mut [f32],
+    y: &mut [f32],
+    sc: &mut [f32],
+    iters: usize,
+) {
+    use crate::engines::aosoa::{rfft_forward_aosoa8, rfft_inverse_aosoa8};
     use std::hint::black_box;
+    const M: usize = 512;
+    for _ in 0..iters {
+        rfft_forward_aosoa8(simd, x, sr, si, sc, M);
+        black_box(&*sr);
+        rfft_inverse_aosoa8(simd, sr, si, y, sc, M);
+        black_box(&*y);
+    }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn run_avx2_probe(tok: fearless_simd::Avx2) -> bool {
+    use fearless_simd::dispatch;
     use std::time::Instant;
     use std::vec;
 
@@ -70,44 +104,28 @@ fn measure_n1024<S: fearless_simd::Simd>(simd: S) -> bool {
     let mut si = vec![0.0f32; M + 1];
     let mut y = vec![0.0f32; N];
     let mut sc = vec![0.0f32; N];
+    let level = Level::Avx2(tok);
 
-    for _ in 0..WARMUP {
-        rfft_forward_aosoa4(simd, &x, &mut sr, &mut si, &mut sc, M);
-        rfft_inverse_aosoa4(simd, &sr, &si, &mut y, &mut sc, M);
-        black_box(&y);
-        rfft_forward_aosoa8(simd, &x, &mut sr, &mut si, &mut sc, M);
-        rfft_inverse_aosoa8(simd, &sr, &si, &mut y, &mut sc, M);
-        black_box(&y);
-    }
+    dispatch!(level, simd => run_aosoa4_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, WARMUP));
+    dispatch!(level, simd => run_aosoa8_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, WARMUP));
 
     let mut t4 = [0u128; ROUNDS];
     let mut t8 = [0u128; ROUNDS];
     for r in 0..ROUNDS {
-        let measure_w4 = |sr: &mut [f32], si: &mut [f32], y: &mut [f32], sc: &mut [f32]| {
-            let t0 = Instant::now();
-            for _ in 0..ITERS {
-                rfft_forward_aosoa4(simd, &x, sr, si, sc, M);
-                rfft_inverse_aosoa4(simd, sr, si, y, sc, M);
-                black_box(&*y);
-            }
-            t0.elapsed().as_nanos()
-        };
-        let measure_w8 = |sr: &mut [f32], si: &mut [f32], y: &mut [f32], sc: &mut [f32]| {
-            let t0 = Instant::now();
-            for _ in 0..ITERS {
-                rfft_forward_aosoa8(simd, &x, sr, si, sc, M);
-                rfft_inverse_aosoa8(simd, sr, si, y, sc, M);
-                black_box(&*y);
-            }
-            t0.elapsed().as_nanos()
-        };
-
         if (r & 1) == 0 {
-            t4[r] = measure_w4(&mut sr, &mut si, &mut y, &mut sc);
-            t8[r] = measure_w8(&mut sr, &mut si, &mut y, &mut sc);
+            let t0 = Instant::now();
+            dispatch!(level, simd => run_aosoa4_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS));
+            t4[r] = t0.elapsed().as_nanos();
+            let t1 = Instant::now();
+            dispatch!(level, simd => run_aosoa8_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS));
+            t8[r] = t1.elapsed().as_nanos();
         } else {
-            t8[r] = measure_w8(&mut sr, &mut si, &mut y, &mut sc);
-            t4[r] = measure_w4(&mut sr, &mut si, &mut y, &mut sc);
+            let t1 = Instant::now();
+            dispatch!(level, simd => run_aosoa8_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS));
+            t8[r] = t1.elapsed().as_nanos();
+            let t0 = Instant::now();
+            dispatch!(level, simd => run_aosoa4_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS));
+            t4[r] = t0.elapsed().as_nanos();
         }
     }
 
