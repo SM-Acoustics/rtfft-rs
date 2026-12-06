@@ -17,6 +17,7 @@ pub(super) const fn bit_reverse(x: usize, bits: u32) -> usize {
 /// with exact unit values `cos(0) = 1` and `sin(pi/2) = 1` represented as `32768`.
 #[inline(always)]
 fn twiddle_q15(idx: usize) -> (i32, i32) {
+    let idx = idx & (2 * Q15_TW_QUARTER - 1);
     if idx == 0 {
         (32768, 0)
     } else if idx == Q15_TW_QUARTER {
@@ -100,37 +101,37 @@ pub(super) fn cfft_radix2_bfp_stage(
     inverse: bool,
 ) -> i32 {
     let step = half << 1;
+    if step == 0 || re.len() < n || im.len() < n {
+        return 0;
+    }
     let tw_stride = MAX_FIXED_FFT / step;
+    let re = &mut re[..n];
+    let im = &mut im[..n];
 
-    let mut base = 0usize;
-    while base < n {
-        for k in 0..half {
+    for (r_blk, i_blk) in re.chunks_exact_mut(step).zip(im.chunks_exact_mut(step)) {
+        let (r0, r1) = r_blk.split_at_mut(half);
+        let (i0, i1) = i_blk.split_at_mut(half);
+        for (k, (((ar, ai), br), bi)) in r0
+            .iter_mut()
+            .zip(i0.iter_mut())
+            .zip(r1.iter_mut())
+            .zip(i1.iter_mut())
+            .enumerate()
+        {
             let (wr, ws) = twiddle_q15(k * tw_stride);
             let wi = if inverse { ws } else { -ws };
-
-            let i0 = base + k;
-            let i1 = i0 + half;
-            let ar = re[i0];
-            let ai = im[i0];
-            let br = re[i1];
-            let bi = im[i1];
-
-            // Complex multiply W * B in Q1.15 -> i32 with convergent rounding.
-            // Stage inputs satisfy |br|,|bi| <= 32768 and |W| <= 1, so
-            // |wr*br - wi*bi| <= sqrt(2) * 2^30 < 2^31 (no i32 overflow).
-            let tr = round_shift_even_i32(wr * br - wi * bi, 15);
-            let ti = round_shift_even_i32(wr * bi + wi * br, 15);
-
-            re[i0] = ar + tr;
-            im[i0] = ai + ti;
-            re[i1] = ar - tr;
-            im[i1] = ai - ti;
+            let (avr, avi, bvr, bvi) = (*ar, *ai, *br, *bi);
+            let tr = round_shift_even_i32(wr * bvr - wi * bvi, 15);
+            let ti = round_shift_even_i32(wr * bvi + wi * bvr, 15);
+            *ar = avr + tr;
+            *ai = avi + ti;
+            *br = avr - tr;
+            *bi = avi - ti;
         }
-        base += step;
     }
 
     // Per-stage BFP downscaling guarantees |re|, |im| <= 32767 before next stage.
-    bfp_downscale_i32_stage(&mut re[..n], &mut im[..n]) as i32
+    bfp_downscale_i32_stage(re, im) as i32
 }
 
 /// Core in-place radix-2 DIT complex FFT on `re[0..n]`, `im[0..n]` in `i32` with per-stage

@@ -25,6 +25,7 @@ pub(super) fn count(_pairs: u64, _cmuls: u64) {
 #[inline(always)]
 fn twiddle_i32(idx: usize) -> (i32, i32) {
     const Q: usize = Q31_TW_QUARTER;
+    let idx = idx & (2 * Q - 1);
     if idx < Q {
         (TWIDDLE_COS_Q31_2048[idx], TWIDDLE_COS_Q31_2048[Q - idx])
     } else {

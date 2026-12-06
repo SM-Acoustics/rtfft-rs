@@ -52,22 +52,35 @@ pub trait Words32 {
 impl Words32 for [i32] {
     #[inline(always)]
     fn ld(&self, i: usize) -> i32 {
-        self[i]
+        self.get(i).copied().unwrap_or(0)
     }
     #[inline(always)]
     fn st(&mut self, i: usize, v: i32) {
-        self[i] = v;
+        if let Some(slot) = self.get_mut(i) {
+            *slot = v;
+        }
     }
 }
 
 impl Words32 for [i16] {
     #[inline(always)]
     fn ld(&self, i: usize) -> i32 {
-        load_i32_from_i16(self, 2 * i)
+        let off = 2 * i;
+        let (Some(&hi), Some(&lo)) = (self.get(off), self.get(off + 1)) else {
+            return 0;
+        };
+        (((hi as u16 as u32) << 16) | (lo as u16 as u32)) as i32
     }
     #[inline(always)]
     fn st(&mut self, i: usize, v: i32) {
-        store_i32_to_i16(self, 2 * i, v);
+        let off = 2 * i;
+        let u = v as u32;
+        if let Some(slot) = self.get_mut(off) {
+            *slot = (u >> 16) as u16 as i16;
+        }
+        if let Some(slot) = self.get_mut(off + 1) {
+            *slot = u as u16 as i16;
+        }
     }
 }
 
