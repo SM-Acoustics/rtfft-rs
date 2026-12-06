@@ -42,8 +42,14 @@ HOT_KERNEL_NAME_RE = re.compile(
 )
 
 FUNC_LABEL_RE = re.compile(r"^\s*\.type\s+([A-Za-z0-9_$.@]+),\s*[%@]function")
-FALLBACK_LABEL_RE = re.compile(r"^([A-Za-z0-9_$.@]+):\s*$")
+LABEL_LINE_RE = re.compile(r"^([A-Za-z0-9_$.@]+):\s*$")
 END_FUNC_RE = re.compile(r"^\s*\.size\s+")
+
+# Documented legacy 2 KiB stack-backed convenience wrappers in `rtfft::q15::real`
+# (`rfft_q15_bfp` and `irfft_q15_bfp`, `[0i32; 512]` = 2048 B stack). Every other
+# function in the crate must stay strictly <= `max_stack` (512 B).
+LEGACY_2K_WRAPPER_RE = re.compile(r"(?:^|::|\d)(?:i?rfft_q15_bfp)(?:$|E)")
+LEGACY_2K_CAP = 2304
 
 # Architecture-specific stack frame allocation patterns
 RV_ADDI_SP_RE = re.compile(r"\baddi\s+sp,\s*sp,\s*-(\d+)")
@@ -79,14 +85,17 @@ def parse_functions(asm_text: str) -> list[tuple[str, list[str]]]:
         if m_type:
             pending_func = m_type.group(1)
             continue
-        m_lbl = FALLBACK_LABEL_RE.match(line)
-        if m_lbl and (pending_func is None or m_lbl.group(1) == pending_func):
-            if cur_name is not None:
-                funcs.append((cur_name, cur_lines))
-            cur_name = m_lbl.group(1)
-            cur_lines = []
-            pending_func = None
-            continue
+        m_lbl = LABEL_LINE_RE.match(line)
+        if m_lbl:
+            lbl = m_lbl.group(1)
+            # Only start a new function on a symbol declared as a function (never on `.L*` blocks).
+            if pending_func is not None and lbl == pending_func:
+                if cur_name is not None:
+                    funcs.append((cur_name, cur_lines))
+                cur_name = lbl
+                cur_lines = []
+                pending_func = None
+                continue
         if END_FUNC_RE.match(line) and cur_name is not None:
             funcs.append((cur_name, cur_lines))
             cur_name = None
@@ -147,12 +156,14 @@ def audit_asm_files(
 
         for name, body in parse_functions(text):
             frame = measure_stack_bytes(arch, body)
-            if frame > peak_stack:
+            is_legacy_2k = bool(LEGACY_2K_WRAPPER_RE.search(name)) and "with_scratch" not in name
+            limit = LEGACY_2K_CAP if is_legacy_2k else max_stack
+            if not is_legacy_2k and frame > peak_stack:
                 peak_stack = frame
                 peak_func = name
-            if frame > max_stack:
+            if frame > limit:
                 errors.append(
-                    f"{path.name}: function `{name}` stack frame {frame} B > {max_stack} B limit"
+                    f"{path.name}: function `{name}` stack frame {frame} B > {limit} B limit"
                 )
             if check_hot_panics and HOT_KERNEL_NAME_RE.search(name):
                 for line in body:
@@ -168,19 +179,22 @@ def audit_asm_files(
 def run_self_test() -> int:
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
-        # 1. Clean RISC-V hot kernel (128 B stack, no soft-float, no panic)
+        # 1. Clean RISC-V hot kernel with internal `.LBB` block (128 B stack, no soft-float, no panic)
         clean_rv = tmp / "clean_rv.s"
         clean_rv.write_text(
             "\t.type stage_radix5_bfp32,@function\n"
             "stage_radix5_bfp32:\n"
             "\taddi sp, sp, -128\n"
+            ".LBB0_1:\n"
             "\taddi sp, sp, 128\n"
             "\tret\n"
             "\t.size stage_radix5_bfp32, .-stage_radix5_bfp32\n",
             encoding="utf-8",
         )
-        errs, peak, _ = audit_asm_files([clean_rv], "riscv", 512, True, True)
-        assert not errs and peak == 128, f"clean rv failed: {errs}, peak={peak}"
+        errs, peak, peak_fn = audit_asm_files([clean_rv], "riscv", 512, True, True)
+        assert not errs and peak == 128 and peak_fn == "stage_radix5_bfp32", (
+            f"clean rv failed: {errs}, peak={peak}, fn={peak_fn}"
+        )
 
         # 2. Oversized Thumb stack (> 512 B) must fail
         big_thumb = tmp / "big_thumb.s"
