@@ -97,15 +97,22 @@ pub(crate) fn twiddle_f64_rational(num: u64, den: u64) -> (f64, f64) {
     if k == 0 {
         return (1.0, 0.0);
     }
-    let k4 = (k as u128) * 4;
-    let den128 = den as u128;
-    let q = (k4 + (den128 >> 1)) / den128;
-    let quad = (q & 3) as u32;
-    let r_num = (k4 as i128) - (q as i128) * (den128 as i128);
-    let (c, s) = if r_num == 0 {
+    let (quad, r_f64) = if den < (1u64 << 61) {
+        let k4 = k * 4;
+        let q = (k4 + (den >> 1)) / den;
+        let r_num = (k4 as i64) - (q as i64) * (den as i64);
+        ((q & 3) as u32, r_num as f64)
+    } else {
+        let k4 = (k as u128) * 4;
+        let den128 = den as u128;
+        let q = (k4 + (den128 >> 1)) / den128;
+        let r_num = (k4 as i128) - (q as i128) * (den128 as i128);
+        ((q & 3) as u32, r_num as f64)
+    };
+    let (c, s) = if r_f64 == 0.0 {
         (1.0, 0.0)
     } else {
-        let theta = FRAC_PI_2 * ((r_num as f64) / (den as f64));
+        let theta = FRAC_PI_2 * (r_f64 / (den as f64));
         sin_cos_small(theta)
     };
     let (cos_a, sin_a) = match quad {
@@ -123,4 +130,124 @@ pub(crate) fn twiddle_f64_rational(num: u64, den: u64) -> (f64, f64) {
 pub(crate) fn twiddle_f32_rational(num: u64, den: u64) -> (f32, f32) {
     let (wr, wi) = twiddle_f64_rational(num, den);
     (wr as f32, wi as f32)
+}
+
+/// Exact DFT twiddle `exp(±j * 2*pi * num / den)` (`-` forward, `+` inverse).
+#[inline]
+pub(crate) fn twiddle_f64_dir(num: u64, den: u64, inv: bool) -> (f64, f64) {
+    let (wr, wi) = twiddle_f64_rational(num, den);
+    if inv { (wr, -wi) } else { (wr, wi) }
+}
+
+/// Exact complex multiply `(ar + j*ai) * (br + j*bi)` in `f64`.
+#[inline(always)]
+pub(crate) fn cmul_f64(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) {
+    (ar * br - ai * bi, ar * bi + ai * br)
+}
+
+/// Fills `W`-lane `[re, im]` vector slices starting at angle `(base_num + start_idx * mul) / den`
+/// using one `twiddle_f64_dir` anchor and `W - 1` exact `f64` complex steps.
+#[cfg(feature = "f32")]
+#[inline]
+pub(crate) fn anchor_vec_f32<const W: usize>(
+    base_num: u64,
+    start_idx: usize,
+    mul: u64,
+    den: u64,
+    inv: bool,
+    step1: (f64, f64),
+) -> ([f32; W], [f32; W]) {
+    let (mut ar, mut ai) =
+        twiddle_f64_dir(base_num + (start_idx as u64).wrapping_mul(mul), den, inv);
+    let mut re = [0.0f32; W];
+    let mut im = [0.0f32; W];
+    re[0] = ar as f32;
+    im[0] = ai as f32;
+    let mut i = 1;
+    while i < W {
+        (ar, ai) = cmul_f64(ar, ai, step1.0, step1.1);
+        re[i] = ar as f32;
+        im[i] = ai as f32;
+        i += 1;
+    }
+    (re, im)
+}
+
+/// Fills `W`-lane `f64` vector slices starting at angle `(base_num + start_idx * mul) / den`
+/// using one `twiddle_f64_dir` anchor and `W - 1` `f64` complex steps.
+#[cfg(feature = "f64")]
+#[inline]
+pub(crate) fn anchor_vec_f64<const W: usize>(
+    base_num: u64,
+    start_idx: usize,
+    mul: u64,
+    den: u64,
+    inv: bool,
+    step1: (f64, f64),
+) -> ([f64; W], [f64; W]) {
+    let (mut ar, mut ai) =
+        twiddle_f64_dir(base_num + (start_idx as u64).wrapping_mul(mul), den, inv);
+    let mut re = [0.0f64; W];
+    let mut im = [0.0f64; W];
+    re[0] = ar;
+    im[0] = ai;
+    let mut i = 1;
+    while i < W {
+        (ar, ai) = cmul_f64(ar, ai, step1.0, step1.1);
+        re[i] = ar;
+        im[i] = ai;
+        i += 1;
+    }
+    (re, im)
+}
+
+/// Scalar `f64` twiddle recurrence re-anchored every 32 steps via `twiddle_f64_dir`.
+#[derive(Clone, Copy)]
+pub(crate) struct ScalarTwRec {
+    pub(crate) re: f64,
+    pub(crate) im: f64,
+    step_re: f64,
+    step_im: f64,
+    base_num: u64,
+    mul: u64,
+    den: u64,
+    inv: bool,
+    idx: usize,
+}
+
+impl ScalarTwRec {
+    /// Initializes recurrence at `start_idx` for `exp(±j * 2*pi * (base_num + idx * mul) / den)`.
+    #[inline]
+    pub(crate) fn new(base_num: u64, start_idx: usize, mul: u64, den: u64, inv: bool) -> Self {
+        let (re, im) = twiddle_f64_dir(base_num + (start_idx as u64).wrapping_mul(mul), den, inv);
+        let (step_re, step_im) = twiddle_f64_dir(mul, den, inv);
+        Self {
+            re,
+            im,
+            step_re,
+            step_im,
+            base_num,
+            mul,
+            den,
+            inv,
+            idx: start_idx,
+        }
+    }
+
+    /// Advances recurrence by 1 step, re-anchoring every 16 steps.
+    #[inline]
+    pub(crate) fn advance(&mut self) {
+        self.idx += 1;
+        if (self.idx & 15) == 0 {
+            let (r, i) = twiddle_f64_dir(
+                self.base_num + (self.idx as u64).wrapping_mul(self.mul),
+                self.den,
+                self.inv,
+            );
+            self.re = r;
+            self.im = i;
+        } else {
+            (self.re, self.im) = cmul_f64(self.re, self.im, self.step_re, self.step_im);
+        }
+    }
 }
