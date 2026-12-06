@@ -2088,7 +2088,8 @@ mod tests {
     /// `SimdBackend::detect()` dispatches on this host (AVX-512: SoA Stockham). Rounds rotate the
     /// variant order; each cell is the median of 31 batches.
     /// `cargo test --release --features std --lib aosoa8_vs_aosoa4_avx2 -- --ignored --nocapture`
-    #[cfg(target_arch = "x86_64")]
+    /// (needs `std` for `SimdBackend::detect()`).
+    #[cfg(all(feature = "std", target_arch = "x86_64"))]
     #[test]
     #[ignore = "benchmark: run with --ignored --nocapture"]
     fn aosoa8_vs_aosoa4_avx2() {
@@ -2147,7 +2148,7 @@ mod tests {
 
     /// Fills `t` (see `aosoa8_vs_aosoa4_avx2`); no closures, so every kernel inlines into the
     /// `vectorize` context of `S` (an outlined closure would lose `avx2,fma`).
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(feature = "std", target_arch = "x86_64"))]
     #[inline(always)]
     fn bench_rounds<S: Simd>(simd: S, t: &mut [[Vec<(f64, f64)>; 3]]) {
         use super::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
