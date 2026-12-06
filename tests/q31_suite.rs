@@ -94,7 +94,7 @@ fn q31_plan_ergonomics_and_capability_contract() {
     assert_eq!(CONST_PLAN.bins(), 129);
     assert_eq!(CONST_PLAN.forward_scratch_len(), 258);
     assert_eq!(CONST_PLAN.inverse_scratch_len(), 514);
-    assert_eq!(CONST_PLAN.steps(), 8);
+    assert_eq!(CONST_PLAN.steps(), 5);
     assert_eq!(Q31FftPlan::rom_bytes(), 2_052);
     assert_eq!(fft_q31_rom_bytes(), 2_052);
 
@@ -106,8 +106,9 @@ fn q31_plan_ergonomics_and_capability_contract() {
 
     for &size in &FftSize::ALL {
         let supported = size.len() <= 2048;
+        let expected_steps = (size.log2() as usize / 2) + 1;
         assert_eq!(fft_q31_supports_size(size), supported, "{size:?}");
-        assert_eq!(fft_q31_staged_steps(size), size.log2() as usize);
+        assert_eq!(fft_q31_staged_steps(size), expected_steps);
         assert_eq!(rfft_q31_scratch_len_i32(size), size.len() + 2);
         assert_eq!(irfft_q31_scratch_len_i32(size), 2 * size.len() + 2);
         if supported {
@@ -116,7 +117,7 @@ fn q31_plan_ergonomics_and_capability_contract() {
             assert_eq!(plan.bins(), size.bins());
             assert_eq!(plan.forward_scratch_len(), size.len() + 2);
             assert_eq!(plan.inverse_scratch_len(), 2 * size.len() + 2);
-            assert_eq!(plan.steps(), size.log2() as usize);
+            assert_eq!(plan.steps(), expected_steps);
         } else {
             assert_eq!(
                 Q31FftPlan::new(size),
@@ -194,22 +195,22 @@ fn q31_oracle_snr_parseval_and_roundtrip_all_sizes() {
 
             if is_quiet {
                 assert!(
-                    fwd_snr > 155.0,
-                    "N={n} {label} fwd SNR {fwd_snr:.2} <= 155 dB"
+                    fwd_snr >= 155.0,
+                    "N={n} {label} fwd SNR {fwd_snr:.2} < 155 dB"
                 );
-                assert!(rt_snr > 140.0, "N={n} {label} rt SNR {rt_snr:.2} <= 140 dB");
+                assert!(rt_snr >= 142.0, "N={n} {label} rt SNR {rt_snr:.2} < 142 dB");
             } else if label == "multitone" {
                 assert!(
-                    fwd_snr > 148.0,
-                    "N={n} {label} fwd SNR {fwd_snr:.2} <= 148 dB"
+                    fwd_snr >= 148.0,
+                    "N={n} {label} fwd SNR {fwd_snr:.2} < 148 dB"
                 );
-                assert!(rt_snr > 140.0, "N={n} {label} rt SNR {rt_snr:.2} <= 140 dB");
+                assert!(rt_snr >= 142.0, "N={n} {label} rt SNR {rt_snr:.2} < 142 dB");
             } else {
                 assert!(
-                    fwd_snr > 155.0,
-                    "N={n} {label} fwd SNR {fwd_snr:.2} <= 155 dB"
+                    fwd_snr >= 155.0,
+                    "N={n} {label} fwd SNR {fwd_snr:.2} < 155 dB"
                 );
-                assert!(rt_snr > 140.0, "N={n} {label} rt SNR {rt_snr:.2} <= 140 dB");
+                assert!(rt_snr >= 142.0, "N={n} {label} rt SNR {rt_snr:.2} < 142 dB");
             }
         }
     }
@@ -378,6 +379,31 @@ fn q31_extremes_silence_tiny_bfp_and_raw_storage_helpers() {
             assert_eq!(sats > 0, want_sat);
             for (&want, &got) in sig.iter().zip(&out) {
                 assert!(got.abs_diff(want.max(-i32::MAX)) <= 2);
+            }
+        }
+
+        // 3b. +6 dBFS overload (2x full-scale via exp + 1): must saturate symmetrically to
+        //     ±i32::MAX with zero wrap-around.
+        let mut seed = 0x6D8F_5000u64 ^ (n as u64);
+        let full_sig = pseudo_noise(n, &mut seed, 0.95);
+        let exp_ov = plan.forward(&full_sig, &mut re, &mut im, &mut sc).unwrap();
+        let sats_ov = plan
+            .inverse(&re, &im, exp_ov + 1, &mut out, &mut sc)
+            .unwrap();
+        assert!(
+            sats_ov > 0,
+            "N={n}: +6 dBFS overload must trigger symmetric saturation"
+        );
+        for (&orig, &got) in full_sig.iter().zip(&out) {
+            let scaled_f64 = 2.0 * q31_to_f64(orig);
+            if scaled_f64 > 1.001 {
+                assert_eq!(got, i32::MAX, "N={n}: positive overload must clamp to +MAX");
+            } else if scaled_f64 < -1.001 {
+                assert_eq!(
+                    got,
+                    -i32::MAX,
+                    "N={n}: negative overload must clamp symmetrically to -MAX"
+                );
             }
         }
 

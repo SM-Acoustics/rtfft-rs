@@ -173,9 +173,11 @@ fn extremes_do_not_overflow_and_zero_is_exact() {
 }
 
 #[test]
-fn real_packing_halves_the_operation_count() {
+fn radix4_reduces_complex_multiplications_vs_radix2_baseline() {
     for lg in 6..=11u32 {
         let n = 1usize << lg;
+        let m = n / 2;
+        let lm = lg - 1;
         let x: Vec<i32> = (0..n as i32)
             .map(|t| (t * 7919) % 30_011 - 15_000)
             .collect();
@@ -186,28 +188,46 @@ fn real_packing_halves_the_operation_count() {
         let _ = inverse(n, e, &mut buf[..]);
         let (ri_pairs, ri_cmul) = opcount::take();
 
-        let mut cre = vec![0i32; 2 * n];
-        for (k, v) in cre[..n].iter_mut().enumerate() {
-            *v = x[bit_reverse(k, lg)] << 14;
+        // Radix-2 M-point complex baseline + untangle (`m/2 - 1` cmuls).
+        let mut cre = vec![0i32; 2 * m];
+        for k in 0..m {
+            let src = bit_reverse(k, lm);
+            cre[k] = x[2 * src] << 14;
+            cre[m + k] = x[2 * src + 1] << 14;
         }
         let mut half = 1;
         let mut or = 0;
-        while half < n {
+        while half < m {
             let s = headroom_shift(or, STAGE_LIMIT_BITS);
-            or = cfft_stage(&mut cre[..], 0, n, n, half, false, s);
+            or = cfft_stage(&mut cre[..], 0, m, m, half, false, s);
             half <<= 1;
         }
-        let (c_pairs, c_cmul) = opcount::take();
+        let (r2_cfft_pairs, r2_cfft_cmul) = opcount::take();
+        let untangle_cmul = (m / 2 - 1) as u64;
+        let r2_total_cmul = r2_cfft_cmul + untangle_cmul;
+        let r4_cfft_cmul = rf_cmul - untangle_cmul;
+        let cfft_saving_pct = (1.0 - r4_cfft_cmul as f64 / r2_cfft_cmul as f64) * 100.0;
+        let total_saving_pct = (1.0 - rf_cmul as f64 / r2_total_cmul as f64) * 100.0;
+
         println!(
-            "N={n:5}: complex-N baseline {c_pairs} butterflies / {c_cmul} cmul; \
-             packed RFFT {rf_pairs} / {rf_cmul}; packed IRFFT {ri_pairs} / {ri_cmul}; \
-             ratio {:.3}",
-            c_pairs as f64 / rf_pairs as f64
+            "N={n:5}: R2 cfft_cmul={r2_cfft_cmul:4} (total {r2_total_cmul:4}) | \
+             R4 cfft_cmul={r4_cfft_cmul:4} (total {rf_cmul:4}) | \
+             cfft -{cfft_saving_pct:.1}% total -{total_saving_pct:.1}%"
         );
-        assert_eq!(c_pairs, (n / 2 * lg as usize) as u64);
-        assert_eq!(rf_pairs * 2, c_pairs);
-        assert_eq!(ri_pairs * 2, c_pairs);
-        assert!(rf_cmul * 2 <= c_cmul && ri_cmul * 2 <= c_cmul);
+
+        assert_eq!(rf_pairs, r2_cfft_pairs + (m / 2) as u64);
+        assert_eq!(ri_pairs, rf_pairs);
+        assert_eq!(rf_cmul, ri_cmul);
+        assert!(
+            r4_cfft_cmul < r2_cfft_cmul,
+            "N={n}: Radix-4 must use fewer cmuls than Radix-2"
+        );
+        if n >= 128 {
+            assert!(
+                cfft_saving_pct >= 24.0,
+                "N={n}: expected >= 24% complex FFT cmul reduction, got {cfft_saving_pct:.2}%"
+            );
+        }
     }
 }
 

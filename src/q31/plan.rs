@@ -77,7 +77,7 @@ impl Q31FftPlan {
         irfft_q31_scratch_len_i32(self.size)
     }
 
-    /// Number of bounded-cost progressive steps (`log2(N)`).
+    /// Number of bounded-cost progressive steps (`floor(log2(N) / 2) + 1`).
     #[must_use]
     #[inline]
     pub const fn steps(&self) -> usize {

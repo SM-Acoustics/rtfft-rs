@@ -33,6 +33,7 @@
 mod bfp;
 mod conv;
 mod plan;
+mod radix4;
 pub mod raw;
 mod stages;
 mod tables;
@@ -61,6 +62,12 @@ pub const MAX_FFT_Q31_SIZE: usize = MAX_Q31_FFT_SIZE;
 /// Input bound of a radix-2 stage (`|v| <= 2^29`).
 const STAGE_LIMIT_BITS: u32 = 29;
 
+/// Exact peak bound for general Radix-4 inputs (`(1 + 3*sqrt(2)) * 409_600_000 + 3 < i32::MAX`).
+const RADIX4_SAFE_PEAK: u32 = 409_600_000;
+
+/// Exact peak bound for multiplication-free `q == 1` Radix-4 inputs (`4 * 536_870_911 < i32::MAX`).
+const RADIX4_Q1_SAFE_PEAK: u32 = 536_870_911;
+
 /// Input bound of the doubled (un)tangling pass (`|v| <= 2^28`).
 const PAIR_LIMIT_BITS: u32 = 28;
 
@@ -80,10 +87,11 @@ pub const fn fft_q31_rom_bytes() -> usize {
     FFT_Q31_ROM_BYTES
 }
 
-/// Number of bounded-cost steps for one staged forward or inverse Q1.31 real FFT (`log2(N)`).
+/// Number of bounded-cost steps for one staged forward or inverse Q1.31 real FFT
+/// (`floor(log2(N) / 2) + 1`).
 #[inline]
 pub const fn fft_q31_staged_steps(size: FftSize) -> usize {
-    size.log2() as usize
+    q31_fft_steps(size.len())
 }
 
 /// Required `&mut [i32]` scratch length for forward Q1.31 real FFT (`N + 2` `i32` words).
@@ -106,10 +114,10 @@ pub const fn q31_fft_supports(n: usize) -> bool {
     n.is_power_of_two() && n >= MIN_FFT_Q31_SIZE && n <= MAX_FFT_Q31_SIZE
 }
 
-/// Number of bounded steps of one forward or inverse transform (`log2(N)`).
+/// Number of bounded steps of one forward or inverse transform (`floor(log2(N) / 2) + 1`).
 #[inline]
 pub const fn q31_fft_steps(n: usize) -> usize {
-    n.trailing_zeros() as usize
+    (n.trailing_zeros() as usize / 2) + 1
 }
 
 /// `i32` words of the forward buffer: `re[0..=M]`, `im[0..=M]` (`N + 2`).

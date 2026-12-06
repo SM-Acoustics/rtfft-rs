@@ -109,6 +109,35 @@ pub(super) const fn headroom_shift(or_abs: u32, limit: u32) -> u32 {
     bitlen(or_abs).saturating_sub(limit)
 }
 
+/// Minimum right shift `s >= 0` so that every value with `|v| <= or_abs` satisfies
+/// `|shr_rne(v, s)| <= max_safe` (accounting for RNE `+1` round-up when `s > 0`).
+#[inline(always)]
+pub(super) const fn headroom_shift_safe(or_abs: u32, max_safe: u32) -> u32 {
+    if or_abs <= max_safe {
+        return 0;
+    }
+    let mut s = 1u32;
+    while (or_abs >> s) + 1 > max_safe {
+        s += 1;
+    }
+    s
+}
+
+/// Entry shift `sh` (`> 0` left shift, `< 0` RNE right shift) maximizing mantissa bits while
+/// guaranteeing `|scale_to_fit(v, sh)| <= max_safe` for all `|v| <= or_abs` (`or_abs > 0`).
+#[inline(always)]
+pub(super) const fn entry_shift_safe(or_abs: u32, max_safe: u32) -> i32 {
+    if or_abs > max_safe {
+        -(headroom_shift_safe(or_abs, max_safe) as i32)
+    } else {
+        let mut sh = 0i32;
+        while (or_abs << (sh as u32)) <= (max_safe >> 1) {
+            sh += 1;
+        }
+        sh
+    }
+}
+
 /// `RNE(v / 2^s)` (`s <= 30`), exact for `s = 0`; pure `i32` arithmetic (BFP shifts are
 /// at most 4 bits).
 #[inline(always)]
