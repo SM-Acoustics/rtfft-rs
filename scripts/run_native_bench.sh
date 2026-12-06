@@ -47,7 +47,9 @@ CC=${CC:-clang}
 CXX=${CXX:-clang++}
 FLAGS="-O3 -march=native"
 LIBM=-lm
-case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) LIBM="" ;; esac # MSVC CRT has no libm
+CXXRT=""
+# MSVC CRT: no libm; the CMake-built KFR uses the DLL runtime (/MD), so match it.
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) LIBM="" CXXRT="-fms-runtime-lib=dll" ;; esac
 GEN=()
 command -v ninja >/dev/null && GEN=(-G Ninja)
 mkdir -p "$WORK" "$(dirname "$OUT")"
@@ -105,7 +107,7 @@ if [ "$KFR" = 1 ]; then
     > "$WORK/kfr_cmake.log"
   cmake --build "$WORK/kfr/build" --config Release > "$WORK/kfr_build.log"
   cmake --install "$WORK/kfr/build" --config Release > /dev/null
-  $CXX $FLAGS -std=c++20 -I "$WORK/kfr/install/include" -I "$NATIVE" "$NATIVE/kfr_bench.cpp" \
+  $CXX $FLAGS $CXXRT -std=c++20 -I "$WORK/kfr/install/include" -I "$NATIVE" "$NATIVE/kfr_bench.cpp" \
     -L "$WORK/kfr/install/lib" -lkfr_dft -o "$WORK/kfr_bench"
   run kfr.log "$WORK/kfr_bench" --rounds "$ROUNDS" --cpu "$CPU" --evidence "$EVIDENCE" \
     --header 0 >> "$TMP_CSV" || status=$?
