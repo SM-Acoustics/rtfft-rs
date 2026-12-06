@@ -112,7 +112,7 @@ fn round_q60_to_q31(v: i64) -> i32 {
 /// Computes exact forward DFT twiddle `exp(-j * 2*pi * num / den)` in Q1.31 `(cos, -sin)`.
 ///
 /// FPU-free integer-only Circular CORDIC accurate to `<= 1 LSB` in Q1.31 (`> 186 dB`).
-#[inline]
+#[inline(never)]
 pub(crate) fn twiddle_q31_rational(num: u64, den: u64) -> (i32, i32) {
     let k = num % den;
     if k == 0 {
@@ -161,7 +161,7 @@ pub(crate) fn twiddle_q31_rational(num: u64, den: u64) -> (i32, i32) {
 /// Computes a 63-bit normalized reciprocal `(inv_m, shift)` such that
 /// `inv_m / 2^shift ≈ 1 / m_odd` to `< 0.5 * 2^-62` relative error (`> 370 dB`),
 /// using only integer shift-subtract division (zero floats, zero 128-bit div builtins).
-#[inline]
+#[inline(never)]
 pub(crate) fn recip_q62(m_odd: usize) -> (u64, u32) {
     if m_odd <= 1 {
         return (1u64 << 62, 62);
@@ -212,7 +212,7 @@ pub(crate) fn round_shift_even_i128(v: i128, shift: u32) -> i128 {
 /// Scales a Q1.31 BFP mantissa by `2^exp_minus_a / m_odd` with single RNE rounding and
 /// symmetric saturation to `[-i32::MAX, +i32::MAX]`.
 #[cfg(feature = "q31")]
-#[inline]
+#[inline(never)]
 pub(crate) fn scale_inv_q31_sym(
     val: i32,
     inv_m: u64,
@@ -243,7 +243,7 @@ pub(crate) fn scale_inv_q31_sym(
 /// Scales a Q1.31 internal BFP mantissa by `2^exp_minus_a / m_odd` and rounds once (RNE)
 /// to Q1.15 with symmetric saturation to `[-i16::MAX, +i16::MAX]`.
 #[cfg(feature = "q15")]
-#[inline]
+#[inline(never)]
 pub(crate) fn scale_inv_q15_sym(
     val: i32,
     inv_m: u64,

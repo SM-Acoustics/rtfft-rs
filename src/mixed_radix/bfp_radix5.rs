@@ -201,25 +201,29 @@ pub(super) fn stage_radix5_bfp32(
                 continue;
             };
 
-            let x0r = v0r as i64;
-            let x0i = v0i as i64;
-            let (x1r, x1i, x2r, x2i, x3r, x3i, x4r, x4i) = if p == 0 {
-                (
-                    v1r as i64, v1i as i64, v2r as i64, v2i as i64, v3r as i64, v3i as i64,
-                    v4r as i64, v4i as i64,
-                )
-            } else {
-                let (a, b) = cmul_q31_to_i64(v1r, v1i, w1r, w1i);
-                let (c, d) = cmul_q31_to_i64(v2r, v2i, w2r, w2i);
-                let (e, f) = cmul_q31_to_i64(v3r, v3i, w3r, w3i);
-                let (g, h) = cmul_q31_to_i64(v4r, v4i, w4r, w4i);
-                (a, b, c, d, e, f, g, h)
+            let (t1r, t1i, t3r, t3i) = {
+                let (x1r, x1i, x4r, x4i) = if p == 0 {
+                    (v1r as i64, v1i as i64, v4r as i64, v4i as i64)
+                } else {
+                    let (a, b) = cmul_q31_to_i64(v1r, v1i, w1r, w1i);
+                    let (g, h) = cmul_q31_to_i64(v4r, v4i, w4r, w4i);
+                    (a, b, g, h)
+                };
+                (x1r + x4r, x1i + x4i, x1r - x4r, x1i - x4i)
+            };
+            let (t2r, t2i, t4r, t4i) = {
+                let (x2r, x2i, x3r, x3i) = if p == 0 {
+                    (v2r as i64, v2i as i64, v3r as i64, v3i as i64)
+                } else {
+                    let (c, d) = cmul_q31_to_i64(v2r, v2i, w2r, w2i);
+                    let (e, f) = cmul_q31_to_i64(v3r, v3i, w3r, w3i);
+                    (c, d, e, f)
+                };
+                (x2r + x3r, x2i + x3i, x2r - x3r, x2i - x3i)
             };
 
-            let (t1r, t1i) = (x1r + x4r, x1i + x4i);
-            let (t2r, t2i) = (x2r + x3r, x2i + x3i);
-            let (t3r, t3i) = (x1r - x4r, x1i - x4i);
-            let (t4r, t4i) = (x2r - x3r, x2i - x3i);
+            let x0r = v0r as i64;
+            let x0i = v0i as i64;
             let (t5r, t5i) = (t1r + t2r, t1i + t2i);
 
             let y0r = (x0r + t5r) as i32;
@@ -245,21 +249,46 @@ pub(super) fn stage_radix5_bfp32(
             let y3i = (r2i + q2r) as i32;
 
             let o0 = j * (5 * l) + p;
-            for (off, (vr, vi)) in [
-                (0, (y0r, y0i)),
-                (l, (y1r, y1i)),
-                (2 * l, (y2r, y2i)),
-                (3 * l, (y3r, y3i)),
-                (4 * l, (y4r, y4i)),
-            ] {
-                if let Some(slot) = dst_re.get_mut(o0 + off) {
-                    *slot = vr;
-                }
-                if let Some(slot) = dst_im.get_mut(o0 + off) {
-                    *slot = vi;
-                }
-                or_abs |= vr.unsigned_abs() | vi.unsigned_abs();
+            if let Some(s) = dst_re.get_mut(o0) {
+                *s = y0r;
             }
+            if let Some(s) = dst_im.get_mut(o0) {
+                *s = y0i;
+            }
+            if let Some(s) = dst_re.get_mut(o0 + l) {
+                *s = y1r;
+            }
+            if let Some(s) = dst_im.get_mut(o0 + l) {
+                *s = y1i;
+            }
+            if let Some(s) = dst_re.get_mut(o0 + 2 * l) {
+                *s = y2r;
+            }
+            if let Some(s) = dst_im.get_mut(o0 + 2 * l) {
+                *s = y2i;
+            }
+            if let Some(s) = dst_re.get_mut(o0 + 3 * l) {
+                *s = y3r;
+            }
+            if let Some(s) = dst_im.get_mut(o0 + 3 * l) {
+                *s = y3i;
+            }
+            if let Some(s) = dst_re.get_mut(o0 + 4 * l) {
+                *s = y4r;
+            }
+            if let Some(s) = dst_im.get_mut(o0 + 4 * l) {
+                *s = y4i;
+            }
+            or_abs |= y0r.unsigned_abs()
+                | y0i.unsigned_abs()
+                | y1r.unsigned_abs()
+                | y1i.unsigned_abs()
+                | y2r.unsigned_abs()
+                | y2i.unsigned_abs()
+                | y3r.unsigned_abs()
+                | y3i.unsigned_abs()
+                | y4r.unsigned_abs()
+                | y4i.unsigned_abs();
         }
     }
     or_abs

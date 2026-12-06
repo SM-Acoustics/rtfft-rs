@@ -10,6 +10,8 @@
 //! (Kalliojärvi & Astola, IEEE Trans. SP 44(4), 1996).
 
 #[cfg(any(feature = "q31", feature = "q15"))]
+mod bfp_cfft;
+#[cfg(any(feature = "q31", feature = "q15"))]
 pub(crate) mod bfp_core;
 #[cfg(any(feature = "q31", feature = "q15"))]
 mod bfp_radix5;
@@ -34,14 +36,18 @@ pub(crate) mod trig_fixed;
 #[cfg(any(feature = "f32", feature = "f64"))]
 pub(crate) mod trig_float;
 
+#[cfg(feature = "q15")]
+pub use bfp_cfft::Q15MixedCfftPlan;
+#[cfg(feature = "q31")]
+pub use bfp_cfft::Q31MixedCfftPlan;
 #[cfg(feature = "f32")]
 pub use f32_plan::{MixedCfftF32Plan, MixedRfftF32Plan};
 #[cfg(feature = "f64")]
 pub use f64_plan::{MixedCfftF64Plan, MixedRfftF64Plan};
 #[cfg(feature = "q15")]
-pub use q15_plan::{Q15MixedCfftPlan, Q15MixedRfftPlan};
+pub use q15_plan::Q15MixedRfftPlan;
 #[cfg(feature = "q31")]
-pub use q31_plan::{Q31MixedCfftPlan, Q31MixedRfftPlan};
+pub use q31_plan::Q31MixedRfftPlan;
 
 /// Maximum supported mixed-radix FFT length (`2^20 = 1,048,576`).
 pub const MAX_MIXED_RADIX_SIZE: usize = 1 << 20;

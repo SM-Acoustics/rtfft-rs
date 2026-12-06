@@ -9,6 +9,7 @@
 use crate::error::FftError;
 use crate::fixed_round::{round_shift_even_i32, round_shift_even_i64};
 use crate::mixed_radix::FactorPlan;
+use crate::mixed_radix::bfp_cfft::{check_buf, check_scratch};
 use crate::mixed_radix::bfp_core::{mixed_cfft_bfp32_in_place, scan_or_abs};
 use crate::mixed_radix::trig_fixed::{recip_q62, scale_inv_q31_sym, twiddle_q31_rational};
 
@@ -29,114 +30,6 @@ fn rshift_i64(v: i64, sh: u32) -> i64 {
         v
     } else {
         round_shift_even_i64(v, sh)
-    }
-}
-
-#[inline]
-fn check_buf(actual: usize, expected: usize) -> Result<(), FftError> {
-    if actual != expected {
-        return Err(FftError::BufferLenMismatch { expected, actual });
-    }
-    Ok(())
-}
-
-#[inline]
-fn check_scratch(provided: usize, required: usize) -> Result<(), FftError> {
-    if provided < required {
-        return Err(FftError::ScratchTooSmall { required, provided });
-    }
-    Ok(())
-}
-
-/// Allocation-free, FPU-free Q1.31 BFP-32 mixed-radix complex FFT plan (`N = 2^a * 3^b * 5^c`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Q31MixedCfftPlan {
-    plan: FactorPlan,
-}
-
-impl Q31MixedCfftPlan {
-    /// Creates a Q1.31 mixed-radix complex FFT plan for 5-smooth `n >= 2`.
-    ///
-    /// # Errors
-    /// Returns [`FftError::UnsupportedSize`] when `n` is not of the form `2^a * 3^b * 5^c` in
-    /// `2..=MAX_MIXED_RADIX_SIZE`.
-    #[inline]
-    pub const fn new(n: usize) -> Result<Self, FftError> {
-        match FactorPlan::new(n) {
-            Some(plan) => Ok(Self { plan }),
-            None => Err(FftError::UnsupportedSize { size: n }),
-        }
-    }
-
-    /// Transform length `N`.
-    #[must_use]
-    #[inline]
-    pub const fn len(&self) -> usize {
-        self.plan.len
-    }
-
-    /// Always `false` because all supported sizes are `>= 2`.
-    #[must_use]
-    #[inline]
-    pub const fn is_empty(&self) -> bool {
-        false
-    }
-
-    /// Required `&mut [i32]` scratch length (`2 * N`).
-    #[must_use]
-    #[inline]
-    pub const fn scratch_len(&self) -> usize {
-        2 * self.plan.len
-    }
-
-    /// Forward unnormalized complex FFT in-place, returning the shared block exponent `exp`.
-    ///
-    /// Mathematical value: `X[k] = ((re[k] + j * im[k]) / 2^31) * 2^exp`.
-    pub fn forward_in_place(
-        &self,
-        re: &mut [i32],
-        im: &mut [i32],
-        scratch: &mut [i32],
-    ) -> Result<i32, FftError> {
-        let n = self.plan.len;
-        check_buf(re.len(), n)?;
-        check_buf(im.len(), n)?;
-        check_scratch(scratch.len(), 2 * n)?;
-        let (scr_re, scr_im) = scratch[..2 * n].split_at_mut(n);
-        let (exp, _, is_zero) =
-            mixed_cfft_bfp32_in_place(&self.plan, re, im, scr_re, scr_im, false);
-        Ok(if is_zero { 0 } else { exp })
-    }
-
-    /// Inverse normalized (`1 / N`) complex FFT in-place, returning symmetric saturation count.
-    pub fn inverse_in_place(
-        &self,
-        re: &mut [i32],
-        im: &mut [i32],
-        exp: i32,
-        scratch: &mut [i32],
-    ) -> Result<u64, FftError> {
-        let n = self.plan.len;
-        check_buf(re.len(), n)?;
-        check_buf(im.len(), n)?;
-        check_scratch(scratch.len(), 2 * n)?;
-        let (scr_re, scr_im) = scratch[..2 * n].split_at_mut(n);
-        let (exp_delta, _, is_zero) =
-            mixed_cfft_bfp32_in_place(&self.plan, re, im, scr_re, scr_im, true);
-        if is_zero {
-            return Ok(0);
-        }
-        let exp_minus_a = exp + exp_delta - (self.plan.pow2_exp as i32);
-        let (inv_m, rshift) = recip_q62(self.plan.odd_factor);
-        let mut sat = 0u64;
-        for (r, i) in re.iter_mut().zip(im.iter_mut()) {
-            let (vr, sr) = scale_inv_q31_sym(*r, inv_m, rshift, exp_minus_a);
-            let (vi, si) = scale_inv_q31_sym(*i, inv_m, rshift, exp_minus_a);
-            *r = vr;
-            *i = vi;
-            sat += u64::from(sr) + u64::from(si);
-        }
-        Ok(sat)
     }
 }
 
@@ -343,77 +236,135 @@ impl Q31MixedRfftPlan {
 
         let (inv_m, rshift) = recip_q62(self.odd_factor);
         if let Some(hp) = self.half_plan {
-            let m = n / 2;
-            let (buf, scr) = scratch[..2 * n].split_at_mut(n);
-            let (z_re, z_im) = buf.split_at_mut(m);
-            let (s_re, s_im) = scr.split_at_mut(m);
-
-            let used = 32 - or_in.leading_zeros();
-            let sh_in = used.saturating_sub(PAIR_LIMIT_BITS);
-            let x0 = rshift_i32(spec_re[0], sh_in) as i64;
-            let xm = rshift_i32(spec_re[m], sh_in) as i64;
-            z_re[0] = (x0 + xm) as i32;
-            z_im[0] = (x0 - xm) as i32;
-            for k in 1..m {
-                let ar = rshift_i32(spec_re[k], sh_in) as i64;
-                let ai = rshift_i32(spec_im[k], sh_in) as i64;
-                let br = rshift_i32(spec_re[m - k], sh_in) as i64;
-                let bi = rshift_i32(spec_im[m - k], sh_in) as i64;
-                let er = ar + br;
-                let ei = ai - bi;
-                let dr = ar - br;
-                let di = ai + bi;
-                let (wr, wi_fwd) = twiddle_q31_rational(k as u64, n as u64);
-                let wi_inv = -(wi_fwd as i64);
-                let wr64 = wr as i64;
-                let pr = round_shift_even_i64(dr * wr64 - di * wi_inv, 31);
-                let pi = round_shift_even_i64(dr * wi_inv + di * wr64, 31);
-                z_re[k] = (er - pi) as i32;
-                z_im[k] = (ei + pr) as i32;
-            }
-
-            let (exp_delta, _, is_zero) =
-                mixed_cfft_bfp32_in_place(&hp, z_re, z_im, s_re, s_im, true);
-            if is_zero {
-                time_out.fill(0);
-                return Ok(0);
-            }
-            let exp_minus_a = exp + (sh_in as i32) + exp_delta - (self.pow2_exp as i32);
-            let mut sat = 0u64;
-            for k in 0..m {
-                let (v0, s0) = scale_inv_q31_sym(z_re[k], inv_m, rshift, exp_minus_a);
-                let (v1, s1) = scale_inv_q31_sym(z_im[k], inv_m, rshift, exp_minus_a);
-                time_out[2 * k] = v0;
-                time_out[2 * k + 1] = v1;
-                sat += u64::from(s0) + u64::from(s1);
-            }
-            Ok(sat)
+            Ok(inverse_even_q31(
+                &hp,
+                n,
+                self.pow2_exp,
+                inv_m,
+                rshift,
+                or_in,
+                spec_re,
+                spec_im,
+                exp,
+                time_out,
+                scratch,
+            ))
         } else {
-            let (buf, scr) = scratch[..4 * n].split_at_mut(2 * n);
-            let (re, im) = buf.split_at_mut(n);
-            let (s_re, s_im) = scr.split_at_mut(n);
-            re[0] = spec_re[0];
-            im[0] = 0;
-            for k in 1..bins {
-                re[k] = spec_re[k];
-                im[k] = spec_im[k];
-                re[n - k] = spec_re[k];
-                im[n - k] = spec_im[k].saturating_neg();
-            }
-            let (exp_delta, _, is_zero) =
-                mixed_cfft_bfp32_in_place(&self.full_plan, re, im, s_re, s_im, true);
-            if is_zero {
-                time_out.fill(0);
-                return Ok(0);
-            }
-            let exp_minus_a = exp + exp_delta - (self.pow2_exp as i32);
-            let mut sat = 0u64;
-            for (dst, &val) in time_out.iter_mut().zip(re.iter()) {
-                let (v, s) = scale_inv_q31_sym(val, inv_m, rshift, exp_minus_a);
-                *dst = v;
-                sat += u64::from(s);
-            }
-            Ok(sat)
+            Ok(inverse_odd_q31(
+                &self.full_plan,
+                n,
+                bins,
+                self.pow2_exp,
+                inv_m,
+                rshift,
+                spec_re,
+                spec_im,
+                exp,
+                time_out,
+                scratch,
+            ))
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn inverse_even_q31(
+    hp: &FactorPlan,
+    n: usize,
+    pow2_exp: u32,
+    inv_m: u64,
+    rshift: u32,
+    or_in: u32,
+    spec_re: &[i32],
+    spec_im: &[i32],
+    exp: i32,
+    time_out: &mut [i32],
+    scratch: &mut [i32],
+) -> u64 {
+    let m = n / 2;
+    let (buf, scr) = scratch[..2 * n].split_at_mut(n);
+    let (z_re, z_im) = buf.split_at_mut(m);
+    let (s_re, s_im) = scr.split_at_mut(m);
+
+    let used = 32 - or_in.leading_zeros();
+    let sh_in = used.saturating_sub(PAIR_LIMIT_BITS);
+    let x0 = rshift_i32(spec_re[0], sh_in) as i64;
+    let xm = rshift_i32(spec_re[m], sh_in) as i64;
+    z_re[0] = (x0 + xm) as i32;
+    z_im[0] = (x0 - xm) as i32;
+    for k in 1..m {
+        let ar = rshift_i32(spec_re[k], sh_in) as i64;
+        let ai = rshift_i32(spec_im[k], sh_in) as i64;
+        let br = rshift_i32(spec_re[m - k], sh_in) as i64;
+        let bi = rshift_i32(spec_im[m - k], sh_in) as i64;
+        let er = ar + br;
+        let ei = ai - bi;
+        let dr = ar - br;
+        let di = ai + bi;
+        let (wr, wi_fwd) = twiddle_q31_rational(k as u64, n as u64);
+        let wi_inv = -(wi_fwd as i64);
+        let wr64 = wr as i64;
+        let pr = round_shift_even_i64(dr * wr64 - di * wi_inv, 31);
+        let pi = round_shift_even_i64(dr * wi_inv + di * wr64, 31);
+        z_re[k] = (er - pi) as i32;
+        z_im[k] = (ei + pr) as i32;
+    }
+
+    let (exp_delta, _, is_zero) = mixed_cfft_bfp32_in_place(hp, z_re, z_im, s_re, s_im, true);
+    if is_zero {
+        time_out.fill(0);
+        return 0;
+    }
+    let exp_minus_a = exp + (sh_in as i32) + exp_delta - (pow2_exp as i32);
+    let mut sat = 0u64;
+    for k in 0..m {
+        let (v0, s0) = scale_inv_q31_sym(z_re[k], inv_m, rshift, exp_minus_a);
+        let (v1, s1) = scale_inv_q31_sym(z_im[k], inv_m, rshift, exp_minus_a);
+        time_out[2 * k] = v0;
+        time_out[2 * k + 1] = v1;
+        sat += u64::from(s0) + u64::from(s1);
+    }
+    sat
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn inverse_odd_q31(
+    full_plan: &FactorPlan,
+    n: usize,
+    bins: usize,
+    pow2_exp: u32,
+    inv_m: u64,
+    rshift: u32,
+    spec_re: &[i32],
+    spec_im: &[i32],
+    exp: i32,
+    time_out: &mut [i32],
+    scratch: &mut [i32],
+) -> u64 {
+    let (buf, scr) = scratch[..4 * n].split_at_mut(2 * n);
+    let (re, im) = buf.split_at_mut(n);
+    let (s_re, s_im) = scr.split_at_mut(n);
+    re[0] = spec_re[0];
+    im[0] = 0;
+    for k in 1..bins {
+        re[k] = spec_re[k];
+        im[k] = spec_im[k];
+        re[n - k] = spec_re[k];
+        im[n - k] = spec_im[k].saturating_neg();
+    }
+    let (exp_delta, _, is_zero) = mixed_cfft_bfp32_in_place(full_plan, re, im, s_re, s_im, true);
+    if is_zero {
+        time_out.fill(0);
+        return 0;
+    }
+    let exp_minus_a = exp + exp_delta - (pow2_exp as i32);
+    let mut sat = 0u64;
+    for (dst, &val) in time_out.iter_mut().zip(re.iter()) {
+        let (v, s) = scale_inv_q31_sym(val, inv_m, rshift, exp_minus_a);
+        *dst = v;
+        sat += u64::from(s);
+    }
+    sat
 }
