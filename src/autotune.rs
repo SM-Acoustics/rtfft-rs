@@ -136,3 +136,19 @@ fn run_avx2_probe(tok: fearless_simd::Avx2) -> bool {
     // Require >= 3% speedup to opt into AoSoA-8 (Zen 1 measures +8..+15%, EPYC/Xeon -15..-22%).
     med8.saturating_mul(100) < med4.saturating_mul(97)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::probe_avx2_wide;
+    use fearless_simd::Level;
+
+    #[test]
+    fn forced_avx2_probe_executes_cleanly() {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if let Some(tok) = Level::try_detect().and_then(Level::as_avx2) {
+            let wide = probe_avx2_wide(Level::Avx2(tok));
+            std::println!("avx2_probe_forced: winner_aosoa8={wide}");
+        }
+        let _ = probe_avx2_wide(Level::fallback());
+    }
+}

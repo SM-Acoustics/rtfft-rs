@@ -63,6 +63,7 @@ jobs:
       - run: cargo test --no-default-features --features q15
       - run: cargo test --all-features
       - run: cargo test --release --all-features
+      - run: cargo test --release --lib --features std autotune::tests -- --nocapture
       - run: cargo test --release --test avx2_autotune --features std -- --nocapture
       - run: cargo check -p rtfft-bench
 
