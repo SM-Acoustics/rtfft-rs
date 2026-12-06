@@ -30,25 +30,13 @@
 //! twiddle vector), so AoSoA-8 adds **0 B** of ROM. Under `compact-fft-rom` both widths
 //! synthesize `W^2` / `W^3` from the `16,388 B` quarter-wave table.
 
+use crate::arch_policy::mul_diff;
 #[cfg(feature = "compact-fft-rom")]
-use crate::simd_fft_tables::load_w1_f32x8;
-use crate::simd_fft_tables::{FRAC_1_SQRT_2_F32, load_w1_f32x4, twiddle_w1_scalar};
+use crate::tables::load_w1_f32x8;
+use crate::tables::{FRAC_1_SQRT_2_F32, load_w1_f32x4, twiddle_w1_scalar};
 #[cfg(not(feature = "compact-fft-rom"))]
-use crate::simd_fft_tables::{tw_r4_pkts, tw_w1_slices};
+use crate::tables::{tw_r4_pkts, tw_w1_slices};
 use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
-
-/// `p * q - a * b` with one product fused: `fmul` + `fmls` on NEON (`(-a).mul_add`). On x86 a
-/// 128-bit `neg` is an `xor` on `i64x2` that LLVM never folds into `vfnmadd`/`subps` (one extra
-/// `vxorps` per use, also on SSE4.2), so it fuses `p * q` with `mul_sub` instead (`vfmsub`).
-macro_rules! mul_diff {
-    ($p:expr, $q:expr, $a:expr, $b:expr) => {
-        if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
-            $p.mul_sub($q, $a * $b)
-        } else {
-            (-$a).mul_add($b, $p * $q)
-        }
-    };
-}
 
 /// Computes `W^3 = W^1 * W^2` with `fmls`-friendly FMA (zero `fneg` on NEON).
 macro_rules! compute_w3 {

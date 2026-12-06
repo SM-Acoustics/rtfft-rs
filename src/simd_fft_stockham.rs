@@ -10,10 +10,10 @@
 //! - Frigo & Johnson (2005), *Proc. IEEE* (high-radix pass reduction and cache locality).
 
 #[cfg(feature = "compact-fft-rom")]
-use crate::simd_fft_tables::load_w1_vec;
+use crate::tables::load_w1_vec;
 #[cfg(not(feature = "compact-fft-rom"))]
-use crate::simd_fft_tables::tw_w1_slices;
-use crate::simd_fft_tables::{FRAC_1_SQRT_2_F32, load_w1_f32x4, load_w1_f32x8, twiddle_w1_scalar};
+use crate::tables::tw_w1_slices;
+use crate::tables::{FRAC_1_SQRT_2_F32, load_w1_f32x4, load_w1_f32x8, twiddle_w1_scalar};
 use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
 
 // ------------------------------------------------------------------------------------------
@@ -1768,9 +1768,7 @@ pub(crate) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
         return;
     }
 
-    // KB = 4 tiling keeps 6 twiddles live across 4 blocks: only on 32-register targets (NEON,
-    // AVX-512); 16-register x86-64 (SSE4.2 `xmm0..15`, AVX2 `ymm0..15`) stays at KB = 1.
-    let tile_kb4 = !cfg!(any(target_arch = "x86", target_arch = "x86_64")) || lanes >= 16;
+    let tile_kb4 = crate::arch_policy::soa_tile_kb4(lanes);
     if q >= 4 && tile_kb4 {
         match s {
             16 => {
