@@ -38,7 +38,8 @@ PANIC_EDGE_RE = re.compile(
 )
 
 HOT_KERNEL_NAME_RE = re.compile(
-    r"(stage_radix|stage_r[2345]|radix4_pass|bfp_stage|butterfly|untangle|tangle)"
+    r"(stage_radix|stage_r[2345]|radix4_pass|bfp_stage|butterfly|untangle|tangle"
+    r"|gauss_3mul|exec_bluestein|forward_2d_bfp32_core|inverse_2d_bfp32_core)"
 )
 
 FUNC_LABEL_RE = re.compile(r"^\s*\.type\s+([A-Za-z0-9_$.@]+),\s*[%@]function")
@@ -221,18 +222,24 @@ def run_self_test() -> int:
         errs, _, _ = audit_asm_files([sf], "thumb", 512, True, True)
         assert errs, "soft-float check should fail"
 
-        # 4. Panic edge in hot kernel must fail
-        panic_fn = tmp / "panic.s"
-        panic_fn.write_text(
-            "\t.type stage_radix3_bfp32,@function\n"
-            "stage_radix3_bfp32:\n"
-            "\taddi sp, sp, -64\n"
-            "\tcall core::panicking::panic_bounds_check\n"
-            "\t.size stage_radix3_bfp32, .-stage_radix3_bfp32\n",
-            encoding="utf-8",
-        )
-        errs, _, _ = audit_asm_files([panic_fn], "riscv", 512, True, True)
-        assert errs, "hot-loop panic edge should fail"
+        # 4. Panic edge in hot kernel must fail (radix, Bluestein, and 2D BFP cores)
+        for hot_name in (
+            "stage_radix3_bfp32",
+            "exec_bluestein_bfp32_forward",
+            "forward_2d_bfp32_core",
+            "inverse_2d_bfp32_core",
+        ):
+            panic_fn = tmp / f"{hot_name}.s"
+            panic_fn.write_text(
+                f"\t.type {hot_name},@function\n"
+                f"{hot_name}:\n"
+                "\taddi sp, sp, -64\n"
+                "\tcall core::panicking::panic_bounds_check\n"
+                f"\t.size {hot_name}, .-{hot_name}\n",
+                encoding="utf-8",
+            )
+            errs, _, _ = audit_asm_files([panic_fn], "riscv", 512, True, True)
+            assert errs, f"hot-loop panic edge should fail for {hot_name}"
 
     print("check-embedded-asm: self-test PASS")
     return 0

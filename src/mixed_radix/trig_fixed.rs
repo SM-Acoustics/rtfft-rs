@@ -158,6 +158,23 @@ pub(crate) fn twiddle_q31_rational(num: u64, den: u64) -> (i32, i32) {
     (cos_a, -sin_a)
 }
 
+/// Fast Q1.31 forward twiddle `exp(-j * 2*pi * num / den) = (cos, -sin)`.
+///
+/// Reuses the `2,052 B` `TWIDDLE_COS_Q31_2048` ROM whenever `feature = "q31"` is enabled and
+/// `den` divides `2048` (power-of-two stages `<= 2048`, zero extra ROM and zero CORDIC calls),
+/// falling back to exact 40-iteration integer CORDIC otherwise.
+#[inline]
+pub(crate) fn twiddle_q31_fast(num: u64, den: u64) -> (i32, i32) {
+    #[cfg(feature = "q31")]
+    if den > 0 && den <= 2048 && den.is_power_of_two() {
+        let shift = 11 - den.trailing_zeros();
+        let idx = ((num & (den - 1)) as usize) << shift;
+        let (c, s) = crate::q31::twiddle_i32_full(idx);
+        return (c, -s);
+    }
+    twiddle_q31_rational(num, den)
+}
+
 /// Computes a 63-bit normalized reciprocal `(inv_m, shift)` such that
 /// `inv_m / 2^shift ≈ 1 / m_odd` to `< 0.5 * 2^-62` relative error (`> 370 dB`),
 /// using only integer shift-subtract division (zero floats, zero 128-bit div builtins).

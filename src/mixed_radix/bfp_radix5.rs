@@ -4,12 +4,13 @@
 //! FPU-free BFP-32 Stockham DIT Radix-4 and Radix-5 stages shared by `q31` and `q15`.
 //!
 //! Marked `#[inline(never)]` so each radix stage maintains an independent compact stack frame
-//! (`<= 256 B` on 32-bit embedded targets). Uses iterator/slice splitting to avoid bounds panics
-//! inside inner loops.
+//! (`<= 320 B` on `riscv32imac` / `<= 448 B` on `thumbv6m`). Uses `split_at_checked` +
+//! `chunks_exact(l)` + `split_at_mut(l)` for compile-time bounds-check elision (zero `.get()`
+//! branches, zero panic edges) and reuses `TWIDDLE_COS_Q31_2048` whenever `den` divides `2048`.
 
 use crate::fixed_round::round_shift_even_i64;
 use crate::mixed_radix::bfp_core::{cmul_q31_to_i64, mul_q31_i64};
-use crate::mixed_radix::trig_fixed::{K51_Q31, S51_Q31, S52_Q31, twiddle_q31_rational};
+use crate::mixed_radix::trig_fixed::{K51_Q31, S51_Q31, S52_Q31, twiddle_q31_fast};
 
 #[inline(never)]
 pub(super) fn stage_radix4_bfp32(
@@ -21,48 +22,70 @@ pub(super) fn stage_radix4_bfp32(
     m: usize,
     inverse: bool,
 ) -> u32 {
-    let ml = m * l;
-    let total = 4 * ml;
-    if l == 0
-        || m == 0
-        || src_re.len() < total
-        || src_im.len() < total
-        || dst_re.len() < total
-        || dst_im.len() < total
-    {
+    let Some(rl) = 4usize.checked_mul(l) else {
+        return 0;
+    };
+    let Some(ml) = m.checked_mul(l) else {
+        return 0;
+    };
+    let Some(total) = 4usize.checked_mul(ml) else {
+        return 0;
+    };
+    if l == 0 || m == 0 {
         return 0;
     }
-    let den = (4 * l) as u64;
+    let (Some((sr, _)), Some((si, _)), Some((dr, _)), Some((di, _))) = (
+        src_re.split_at_checked(total),
+        src_im.split_at_checked(total),
+        dst_re.split_at_mut_checked(total),
+        dst_im.split_at_mut_checked(total),
+    ) else {
+        return 0;
+    };
+    let Some((s0r, rest)) = sr.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s1r, rest)) = rest.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s2r, s3r)) = rest.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s0i, rest)) = si.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s1i, rest)) = rest.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s2i, s3i)) = rest.split_at_checked(ml) else {
+        return 0;
+    };
+    let den = rl as u64;
     let mut or_abs = 0u32;
-    let (s0r, rest) = src_re[..total].split_at(ml);
-    let (s1r, rest) = rest.split_at(ml);
-    let (s2r, s3r) = rest.split_at(ml);
-    let (s0i, rest) = src_im[..total].split_at(ml);
-    let (s1i, rest) = rest.split_at(ml);
-    let (s2i, s3i) = rest.split_at(ml);
 
     for p in 0..l {
-        let (w1r, w1i_raw) = twiddle_q31_rational(p as u64, den);
-        let (w2r, w2i_raw) = twiddle_q31_rational((2 * p) as u64, den);
-        let (w3r, w3i_raw) = twiddle_q31_rational((3 * p) as u64, den);
+        let (w1r, w1i_raw) = twiddle_q31_fast(p as u64, den);
+        let (w2r, w2i_raw) = twiddle_q31_fast((2 * p) as u64, den);
+        let (w3r, w3i_raw) = twiddle_q31_fast((3 * p) as u64, den);
         let w1i = if inverse { -w1i_raw } else { w1i_raw };
         let w2i = if inverse { -w2i_raw } else { w2i_raw };
         let w3i = if inverse { -w3i_raw } else { w3i_raw };
 
-        for j in 0..m {
-            let idx = j * l + p;
-            let (Some(&v0r), Some(&v0i)) = (s0r.get(idx), s0i.get(idx)) else {
-                continue;
-            };
-            let (Some(&v1r), Some(&v1i)) = (s1r.get(idx), s1i.get(idx)) else {
-                continue;
-            };
-            let (Some(&v2r), Some(&v2i)) = (s2r.get(idx), s2i.get(idx)) else {
-                continue;
-            };
-            let (Some(&v3r), Some(&v3i)) = (s3r.get(idx), s3i.get(idx)) else {
-                continue;
-            };
+        for ((((r0r, r0i), (r1r, r1i)), ((r2r, r2i), (r3r, r3i))), (dor, doi)) in s0r
+            .chunks_exact(l)
+            .zip(s0i.chunks_exact(l))
+            .zip(s1r.chunks_exact(l).zip(s1i.chunks_exact(l)))
+            .zip(
+                s2r.chunks_exact(l)
+                    .zip(s2i.chunks_exact(l))
+                    .zip(s3r.chunks_exact(l).zip(s3i.chunks_exact(l))),
+            )
+            .zip(dr.chunks_exact_mut(rl).zip(di.chunks_exact_mut(rl)))
+        {
+            let (v0r, v0i) = (r0r[p], r0i[p]);
+            let (v1r, v1i) = (r1r[p], r1i[p]);
+            let (v2r, v2i) = (r2r[p], r2i[p]);
+            let (v3r, v3i) = (r3r[p], r3i[p]);
 
             let x0r = v0r as i64;
             let x0i = v0i as i64;
@@ -106,31 +129,35 @@ pub(super) fn stage_radix4_bfp32(
                 )
             };
 
-            let o0 = j * (4 * l) + p;
-            if let Some(slot) = dst_re.get_mut(o0) {
-                *slot = y0r;
-            }
-            if let Some(slot) = dst_im.get_mut(o0) {
-                *slot = y0i;
-            }
-            if let Some(slot) = dst_re.get_mut(o0 + l) {
-                *slot = y1r;
-            }
-            if let Some(slot) = dst_im.get_mut(o0 + l) {
-                *slot = y1i;
-            }
-            if let Some(slot) = dst_re.get_mut(o0 + 2 * l) {
-                *slot = y2r;
-            }
-            if let Some(slot) = dst_im.get_mut(o0 + 2 * l) {
-                *slot = y2i;
-            }
-            if let Some(slot) = dst_re.get_mut(o0 + 3 * l) {
-                *slot = y3r;
-            }
-            if let Some(slot) = dst_im.get_mut(o0 + 3 * l) {
-                *slot = y3i;
-            }
+            let (Some((d0r, rem_r)), Some((d0i, rem_i))) =
+                (dor.split_at_mut_checked(l), doi.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            let (Some((d1r, rem_r)), Some((d1i, rem_i))) =
+                (rem_r.split_at_mut_checked(l), rem_i.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            let (Some((d2r, rem_r)), Some((d2i, rem_i))) =
+                (rem_r.split_at_mut_checked(l), rem_i.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            let (Some((d3r, _)), Some((d3i, _))) =
+                (rem_r.split_at_mut_checked(l), rem_i.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            d0r[p] = y0r;
+            d0i[p] = y0i;
+            d1r[p] = y1r;
+            d1i[p] = y1i;
+            d2r[p] = y2r;
+            d2i[p] = y2i;
+            d3r[p] = y3r;
+            d3i[p] = y3i;
+
             or_abs |= y0r.unsigned_abs()
                 | y0i.unsigned_abs()
                 | y1r.unsigned_abs()
@@ -154,52 +181,82 @@ pub(super) fn stage_radix5_bfp32(
     m: usize,
     inverse: bool,
 ) -> u32 {
-    let ml = m * l;
-    let total = 5 * ml;
-    if l == 0
-        || m == 0
-        || src_re.len() < total
-        || src_im.len() < total
-        || dst_re.len() < total
-        || dst_im.len() < total
-    {
+    let Some(rl) = 5usize.checked_mul(l) else {
+        return 0;
+    };
+    let Some(ml) = m.checked_mul(l) else {
+        return 0;
+    };
+    let Some(total) = 5usize.checked_mul(ml) else {
+        return 0;
+    };
+    if l == 0 || m == 0 {
         return 0;
     }
-    let den = (5 * l) as u64;
+    let (Some((sr, _)), Some((si, _)), Some((dr, _)), Some((di, _))) = (
+        src_re.split_at_checked(total),
+        src_im.split_at_checked(total),
+        dst_re.split_at_mut_checked(total),
+        dst_im.split_at_mut_checked(total),
+    ) else {
+        return 0;
+    };
+    let Some((s0r, rem)) = sr.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s1r, rem)) = rem.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s2r, rem)) = rem.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s3r, s4r)) = rem.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s0i, rem)) = si.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s1i, rem)) = rem.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s2i, rem)) = rem.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s3i, s4i)) = rem.split_at_checked(ml) else {
+        return 0;
+    };
+    let den = rl as u64;
     let s51 = if inverse { -S51_Q31 } else { S51_Q31 };
     let s52 = if inverse { -S52_Q31 } else { S52_Q31 };
     let mut or_abs = 0u32;
 
     for p in 0..l {
-        let (w1r, w1i_raw) = twiddle_q31_rational(p as u64, den);
-        let (w2r, w2i_raw) = twiddle_q31_rational((2 * p) as u64, den);
-        let (w3r, w3i_raw) = twiddle_q31_rational((3 * p) as u64, den);
-        let (w4r, w4i_raw) = twiddle_q31_rational((4 * p) as u64, den);
+        let (w1r, w1i_raw) = twiddle_q31_fast(p as u64, den);
+        let (w2r, w2i_raw) = twiddle_q31_fast((2 * p) as u64, den);
+        let (w3r, w3i_raw) = twiddle_q31_fast((3 * p) as u64, den);
+        let (w4r, w4i_raw) = twiddle_q31_fast((4 * p) as u64, den);
         let w1i = if inverse { -w1i_raw } else { w1i_raw };
         let w2i = if inverse { -w2i_raw } else { w2i_raw };
         let w3i = if inverse { -w3i_raw } else { w3i_raw };
         let w4i = if inverse { -w4i_raw } else { w4i_raw };
 
-        for j in 0..m {
-            let idx = j * l + p;
-            let (Some(&v0r), Some(&v0i)) = (src_re.get(idx), src_im.get(idx)) else {
-                continue;
-            };
-            let (Some(&v1r), Some(&v1i)) = (src_re.get(ml + idx), src_im.get(ml + idx)) else {
-                continue;
-            };
-            let (Some(&v2r), Some(&v2i)) = (src_re.get(2 * ml + idx), src_im.get(2 * ml + idx))
-            else {
-                continue;
-            };
-            let (Some(&v3r), Some(&v3i)) = (src_re.get(3 * ml + idx), src_im.get(3 * ml + idx))
-            else {
-                continue;
-            };
-            let (Some(&v4r), Some(&v4i)) = (src_re.get(4 * ml + idx), src_im.get(4 * ml + idx))
-            else {
-                continue;
-            };
+        for (((((r0r, r0i), (r1r, r1i)), ((r2r, r2i), (r3r, r3i))), (r4r, r4i)), (dor, doi)) in s0r
+            .chunks_exact(l)
+            .zip(s0i.chunks_exact(l))
+            .zip(s1r.chunks_exact(l).zip(s1i.chunks_exact(l)))
+            .zip(
+                s2r.chunks_exact(l)
+                    .zip(s2i.chunks_exact(l))
+                    .zip(s3r.chunks_exact(l).zip(s3i.chunks_exact(l))),
+            )
+            .zip(s4r.chunks_exact(l).zip(s4i.chunks_exact(l)))
+            .zip(dr.chunks_exact_mut(rl).zip(di.chunks_exact_mut(rl)))
+        {
+            let (v0r, v0i) = (r0r[p], r0i[p]);
+            let (v1r, v1i) = (r1r[p], r1i[p]);
+            let (v2r, v2i) = (r2r[p], r2i[p]);
+            let (v3r, v3i) = (r3r[p], r3i[p]);
+            let (v4r, v4i) = (r4r[p], r4i[p]);
 
             let (t1r, t1i, t3r, t3i) = {
                 let (x1r, x1i, x4r, x4i) = if p == 0 {
@@ -248,37 +305,42 @@ pub(super) fn stage_radix5_bfp32(
             let y3r = (r2r - q2i) as i32;
             let y3i = (r2i + q2r) as i32;
 
-            let o0 = j * (5 * l) + p;
-            if let Some(s) = dst_re.get_mut(o0) {
-                *s = y0r;
-            }
-            if let Some(s) = dst_im.get_mut(o0) {
-                *s = y0i;
-            }
-            if let Some(s) = dst_re.get_mut(o0 + l) {
-                *s = y1r;
-            }
-            if let Some(s) = dst_im.get_mut(o0 + l) {
-                *s = y1i;
-            }
-            if let Some(s) = dst_re.get_mut(o0 + 2 * l) {
-                *s = y2r;
-            }
-            if let Some(s) = dst_im.get_mut(o0 + 2 * l) {
-                *s = y2i;
-            }
-            if let Some(s) = dst_re.get_mut(o0 + 3 * l) {
-                *s = y3r;
-            }
-            if let Some(s) = dst_im.get_mut(o0 + 3 * l) {
-                *s = y3i;
-            }
-            if let Some(s) = dst_re.get_mut(o0 + 4 * l) {
-                *s = y4r;
-            }
-            if let Some(s) = dst_im.get_mut(o0 + 4 * l) {
-                *s = y4i;
-            }
+            let (Some((d0r, rem_r)), Some((d0i, rem_i))) =
+                (dor.split_at_mut_checked(l), doi.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            let (Some((d1r, rem_r)), Some((d1i, rem_i))) =
+                (rem_r.split_at_mut_checked(l), rem_i.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            let (Some((d2r, rem_r)), Some((d2i, rem_i))) =
+                (rem_r.split_at_mut_checked(l), rem_i.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            let (Some((d3r, rem_r)), Some((d3i, rem_i))) =
+                (rem_r.split_at_mut_checked(l), rem_i.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            let (Some((d4r, _)), Some((d4i, _))) =
+                (rem_r.split_at_mut_checked(l), rem_i.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            d0r[p] = y0r;
+            d0i[p] = y0i;
+            d1r[p] = y1r;
+            d1i[p] = y1i;
+            d2r[p] = y2r;
+            d2i[p] = y2i;
+            d3r[p] = y3r;
+            d3i[p] = y3i;
+            d4r[p] = y4r;
+            d4i[p] = y4i;
+
             or_abs |= y0r.unsigned_abs()
                 | y0i.unsigned_abs()
                 | y1r.unsigned_abs()

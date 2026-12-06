@@ -24,7 +24,7 @@ use super::tables::{MAX_Q31_FFT_SIZE, Q31_TW_QUARTER, TWIDDLE_COS_Q31_2048};
 /// Full-circle Q1.31 `(cos, sin)` lookup of `2*pi*idx / 2048` for `0 <= idx < 2048` using only
 /// the 513-entry quarter-wave ROM `TWIDDLE_COS_Q31_2048` (`2,052 B`).
 #[inline(always)]
-pub(super) fn twiddle_i32_full(idx: usize) -> (i32, i32) {
+pub(crate) fn twiddle_i32_full(idx: usize) -> (i32, i32) {
     const Q: usize = Q31_TW_QUARTER;
     const Q2: usize = 2 * Q;
     const Q3: usize = 3 * Q;

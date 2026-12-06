@@ -4,9 +4,18 @@
 //! Separable 2D and 3D multi-dimensional FFTs (`C2C` and `R2C`/`C2R`) across `f32`, `f64`,
 //! `q31`, and `q15` (`#![no_std]`, `#![forbid(unsafe_code)]`, zero heap allocation).
 //!
-//! Grounded in:
+//! ## Supported Axis Lengths (5-Smooth Contract)
+//! Every 2D and 3D plan in this module is a fixed-size, `Copy`, zero-allocation descriptor whose
+//! axes must be **5-smooth** (`N = 2^a * 3^b * 5^c` with `2 <= N <= MAX_MIXED_RADIX_SIZE`; check
+//! via [`crate::is_smooth_235`]). Non-5-smooth prime axes return [`crate::FftError::UnsupportedSize`]
+//! because Bluestein plans require a separate pre-initialized chirp/spectrum buffer (`plan_buf`)
+//! per prime axis; for prime-length dimensions, either zero-pad to the next 5-smooth length or
+//! apply [`crate::bluestein`] 1D plans along the prime axis directly.
+//!
+//! ## Literature & Architecture
 //! - Franchetti & Püschel (CC 2008, DOI 10.1007/978-3-540-78791-4_8): L1d-tiled `W x W`
-//!   in-register SIMD transpositions (`src/transpose/`).
+//!   in-register SIMD transpositions (`src/transpose/`) and L1d-tiled `16 x 16` fixed-point
+//!   transpositions (`bfp_2d_core.rs`).
 //! - FlashFFTConv (ICLR 2024): [`OutputLayout::Transposed`] omits the final global transpose in
 //!   2D spectral convolution pipelines (50% fewer transposes).
 //! - Drumond et al. (NeurIPS 2018, arXiv:1804.01526): per-pencil BFP exponents with orthogonal

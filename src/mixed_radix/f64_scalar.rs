@@ -5,6 +5,18 @@
 
 use crate::mixed_radix::FactorPlan;
 use crate::mixed_radix::trig_float::{K51_F64, S3_F64, S51_F64, S52_F64, twiddle_f64_rational};
+use crate::two_table::{TWO_TABLE_MAX_N, twiddle_pow2_f64};
+
+#[inline(always)]
+fn tw_f64(num: u64, den: u64, inv: bool) -> (f64, f64) {
+    if den.is_power_of_two() && (den as usize) <= TWO_TABLE_MAX_N {
+        let (c, s) = twiddle_pow2_f64(den as usize, num as usize);
+        (c, if inv { s } else { -s })
+    } else {
+        let (c, s) = twiddle_f64_rational(num, den);
+        (c, if inv { -s } else { s })
+    }
+}
 
 #[inline(always)]
 fn cmul_f64(xr: f64, xi: f64, wr: f64, wi: f64) -> (f64, f64) {
@@ -23,10 +35,8 @@ pub(super) fn stage_r2_scalar_f64(
     inv: bool,
 ) {
     let den = (2 * l) as u64;
-    let sign = if inv { -1.0f64 } else { 1.0f64 };
     for p in p_start..l {
-        let (wr, wi_raw) = twiddle_f64_rational(p as u64, den);
-        let wi = wi_raw * sign;
+        let (wr, wi) = tw_f64(p as u64, den, inv);
         for j in 0..m {
             let i0 = j * l + p;
             let i1 = (m + j) * l + p;
@@ -57,12 +67,10 @@ pub(super) fn stage_r3_scalar_f64(
     inv: bool,
 ) {
     let den = (3 * l) as u64;
-    let sign = if inv { -1.0f64 } else { 1.0f64 };
-    let s3 = S3_F64 * sign;
+    let s3 = if inv { -S3_F64 } else { S3_F64 };
     for p in p_start..l {
-        let (w1r, w1i_raw) = twiddle_f64_rational(p as u64, den);
-        let (w2r, w2i_raw) = twiddle_f64_rational((2 * p) as u64, den);
-        let (w1i, w2i) = (w1i_raw * sign, w2i_raw * sign);
+        let (w1r, w1i) = tw_f64(p as u64, den, inv);
+        let (w2r, w2i) = tw_f64((2 * p) as u64, den, inv);
         for j in 0..m {
             let i0 = j * l + p;
             let i1 = (m + j) * l + p;
@@ -104,12 +112,10 @@ pub(super) fn stage_r4_scalar_f64(
     inv: bool,
 ) {
     let den = (4 * l) as u64;
-    let sign = if inv { -1.0f64 } else { 1.0f64 };
     for p in p_start..l {
-        let (w1r, w1i_raw) = twiddle_f64_rational(p as u64, den);
-        let (w2r, w2i_raw) = twiddle_f64_rational((2 * p) as u64, den);
-        let (w3r, w3i_raw) = twiddle_f64_rational((3 * p) as u64, den);
-        let (w1i, w2i, w3i) = (w1i_raw * sign, w2i_raw * sign, w3i_raw * sign);
+        let (w1r, w1i) = tw_f64(p as u64, den, inv);
+        let (w2r, w2i) = tw_f64((2 * p) as u64, den, inv);
+        let (w3r, w3i) = tw_f64((3 * p) as u64, den, inv);
         for j in 0..m {
             let i0 = j * l + p;
             let i1 = (m + j) * l + p;
@@ -162,20 +168,13 @@ pub(super) fn stage_r5_scalar_f64(
     inv: bool,
 ) {
     let den = (5 * l) as u64;
-    let sign = if inv { -1.0f64 } else { 1.0f64 };
-    let s51 = S51_F64 * sign;
-    let s52 = S52_F64 * sign;
+    let s51 = if inv { -S51_F64 } else { S51_F64 };
+    let s52 = if inv { -S52_F64 } else { S52_F64 };
     for p in p_start..l {
-        let (w1r, w1i_raw) = twiddle_f64_rational(p as u64, den);
-        let (w2r, w2i_raw) = twiddle_f64_rational((2 * p) as u64, den);
-        let (w3r, w3i_raw) = twiddle_f64_rational((3 * p) as u64, den);
-        let (w4r, w4i_raw) = twiddle_f64_rational((4 * p) as u64, den);
-        let (w1i, w2i, w3i, w4i) = (
-            w1i_raw * sign,
-            w2i_raw * sign,
-            w3i_raw * sign,
-            w4i_raw * sign,
-        );
+        let (w1r, w1i) = tw_f64(p as u64, den, inv);
+        let (w2r, w2i) = tw_f64((2 * p) as u64, den, inv);
+        let (w3r, w3i) = tw_f64((3 * p) as u64, den, inv);
+        let (w4r, w4i) = tw_f64((4 * p) as u64, den, inv);
         for j in 0..m {
             let i0 = j * l + p;
             let i1 = (m + j) * l + p;

@@ -65,6 +65,7 @@ jobs:
       - run: cargo test --no-default-features --features q31
       - run: cargo test --no-default-features --features q31,std
       - run: cargo test --no-default-features --features q15
+      - run: cargo test --no-default-features --features q15,std
       - run: cargo test --all-features
       - run: cargo test --release --all-features
       - run: cargo test --release --lib --features std autotune::tests -- --nocapture

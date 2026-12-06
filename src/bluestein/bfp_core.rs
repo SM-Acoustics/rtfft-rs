@@ -91,6 +91,29 @@ pub(super) fn gauss_3mul_spectrum_in_place(
     }
 }
 
+/// Runs the power-of-two Bluestein convolution FFT of length `L`, dispatching `4 <= L <= 2048`
+/// directly to the Q1.31 Radix-4 ROM engine (`2,052 B`, zero CORDIC) whenever `feature = "q31"`
+/// is enabled, and falling back to `mixed_cfft_bfp32_in_place` otherwise.
+#[inline]
+fn pow2_cfft_bfp32(
+    l_plan: &FactorPlan,
+    re: &mut [i32],
+    im: &mut [i32],
+    scr_re: &mut [i32],
+    scr_im: &mut [i32],
+    inverse: bool,
+) -> (i32, bool) {
+    #[cfg(feature = "q31")]
+    {
+        let l = l_plan.len;
+        if (crate::q31::MIN_CFFT_Q31_SIZE..=crate::q31::MAX_CFFT_Q31_SIZE).contains(&l) {
+            return crate::q31::cfft::cfft_q31_unnormalized_in_place(re, im, inverse);
+        }
+    }
+    let (exp, _, is_zero) = mixed_cfft_bfp32_in_place(l_plan, re, im, scr_re, scr_im, inverse);
+    (exp, is_zero)
+}
+
 #[inline(never)]
 pub(super) fn init_bluestein_bfp32(
     n: usize,
@@ -99,7 +122,10 @@ pub(super) fn init_bluestein_bfp32(
     plan_buf: &mut [i32],
     scratch: &mut [i32],
 ) {
-    let (data, exp_slot) = plan_buf[..2 * (n + l) + 1].split_at_mut(2 * (n + l));
+    let Some((plan_head, _)) = plan_buf.split_at_mut_checked(2 * (n + l) + 1) else {
+        return;
+    };
+    let (data, exp_slot) = plan_head.split_at_mut(2 * (n + l));
     let (chirp_slice, b_slice) = data.split_at_mut(2 * n);
     let (w_re, w_im) = chirp_slice.split_at_mut(n);
     let (b_re, b_im) = b_slice.split_at_mut(l);
@@ -123,8 +149,11 @@ pub(super) fn init_bluestein_bfp32(
         b_im[l - k] = bi;
     }
 
-    let (scr_re, scr_im) = scratch[..2 * l].split_at_mut(l);
-    let (mut b_exp, _, _) = mixed_cfft_bfp32_in_place(l_plan, b_re, b_im, scr_re, scr_im, false);
+    let Some((scr_head, _)) = scratch.split_at_mut_checked(2 * l) else {
+        return;
+    };
+    let (scr_re, scr_im) = scr_head.split_at_mut(l);
+    let (mut b_exp, _) = pow2_cfft_bfp32(l_plan, b_re, b_im, scr_re, scr_im, false);
     b_exp += clamp_headroom(b_re, b_im, 30);
     exp_slot[0] = b_exp;
 }
@@ -144,21 +173,48 @@ pub(super) fn exec_bluestein_bfp32_forward(
         return (0, true);
     }
 
-    let (data, exp_slot) = plan_buf[..2 * (n + l) + 1].split_at(2 * (n + l));
-    let (chirp_slice, b_slice) = data.split_at(2 * n);
-    let (w_re, w_im) = chirp_slice.split_at(n);
-    let (b_re, b_im) = b_slice.split_at(l);
-    let b_exp = exp_slot[0];
+    let Some((plan_head, _)) = plan_buf.split_at_checked(2 * (n + l) + 1) else {
+        return (0, true);
+    };
+    let Some((data, exp_slot)) = plan_head.split_at_checked(2 * (n + l)) else {
+        return (0, true);
+    };
+    let Some(&b_exp) = exp_slot.first() else {
+        return (0, true);
+    };
+    let Some((chirp_slice, b_slice)) = data.split_at_checked(2 * n) else {
+        return (0, true);
+    };
+    let (Some((w_re, w_im)), Some((b_re, b_im))) =
+        (chirp_slice.split_at_checked(n), b_slice.split_at_checked(l))
+    else {
+        return (0, true);
+    };
+
+    let Some((scr_head, _)) = scratch.split_at_mut_checked(4 * l) else {
+        return (0, true);
+    };
+    let Some((a_buf, cfft_scr)) = scr_head.split_at_mut_checked(2 * l) else {
+        return (0, true);
+    };
+    let (Some((a_re, a_im)), Some((s_re, s_im))) = (
+        a_buf.split_at_mut_checked(l),
+        cfft_scr.split_at_mut_checked(l),
+    ) else {
+        return (0, true);
+    };
+
+    let (Some((a_re_n, a_re_tail)), Some((a_im_n, a_im_tail))) =
+        (a_re.split_at_mut_checked(n), a_im.split_at_mut_checked(n))
+    else {
+        return (0, true);
+    };
 
     let exp_in = normalize_to_bits(re, im, peak, 29);
 
-    let (a_buf, cfft_scr) = scratch[..4 * l].split_at_mut(2 * l);
-    let (a_re, a_im) = a_buf.split_at_mut(l);
-    let (s_re, s_im) = cfft_scr.split_at_mut(l);
-
-    for (((ar, ai), (&xr, &xi)), (&wr, &wi)) in a_re[..n]
+    for (((ar, ai), (&xr, &xi)), (&wr, &wi)) in a_re_n
         .iter_mut()
-        .zip(a_im[..n].iter_mut())
+        .zip(a_im_n.iter_mut())
         .zip(re.iter().zip(im.iter()))
         .zip(w_re.iter().zip(w_im.iter()))
     {
@@ -166,10 +222,10 @@ pub(super) fn exec_bluestein_bfp32_forward(
         *ar = round_shift_even_i64(xr * wr - xi * wi, 31) as i32;
         *ai = round_shift_even_i64(xr * wi + xi * wr, 31) as i32;
     }
-    a_re[n..].fill(0);
-    a_im[n..].fill(0);
+    a_re_tail.fill(0);
+    a_im_tail.fill(0);
 
-    let (mut exp_a, _, a_zero) = mixed_cfft_bfp32_in_place(l_plan, a_re, a_im, s_re, s_im, false);
+    let (mut exp_a, a_zero) = pow2_cfft_bfp32(l_plan, a_re, a_im, s_re, s_im, false);
     if a_zero {
         re.fill(0);
         im.fill(0);
@@ -179,18 +235,23 @@ pub(super) fn exec_bluestein_bfp32_forward(
 
     gauss_3mul_spectrum_in_place(a_re, a_im, b_re, b_im);
 
-    let (exp_inv, _, c_zero) = mixed_cfft_bfp32_in_place(l_plan, a_re, a_im, s_re, s_im, true);
+    let (exp_inv, c_zero) = pow2_cfft_bfp32(l_plan, a_re, a_im, s_re, s_im, true);
     if c_zero {
         re.fill(0);
         im.fill(0);
         return (0, true);
     }
 
-    let sh_out = clamp_headroom(&mut a_re[..n], &mut a_im[..n], 29);
+    let (Some((a_re_out, _)), Some((a_im_out, _))) =
+        (a_re.split_at_mut_checked(n), a_im.split_at_mut_checked(n))
+    else {
+        return (0, true);
+    };
+    let sh_out = clamp_headroom(a_re_out, a_im_out, 29);
     for (((or, oi), (&cr, &ci)), (&wr, &wi)) in re
         .iter_mut()
         .zip(im.iter_mut())
-        .zip(a_re[..n].iter().zip(a_im[..n].iter()))
+        .zip(a_re_out.iter().zip(a_im_out.iter()))
         .zip(w_re.iter().zip(w_im.iter()))
     {
         let (cr, ci, wr, wi) = (cr as i64, ci as i64, wr as i64, wi as i64);

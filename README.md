@@ -5,20 +5,32 @@ SPDX-License-Identifier: MPL-2.0
 
 # `rtfft` (`rtfft-rs`)
 
-**Allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` real FFT engine in pure Rust**: `f32` SIMD Stockham (`N = 64 ..= 16384`, powered by [`fearless_simd`](https://crates.io/crates/fearless_simd)) and FPU-free fixed-point Block-Floating-Point Q1.31 / Q1.15 (`N = 64 ..= 2048`).
+**Allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` FFT engine in pure Rust**: `f32` & `f64` SIMD (`fearless_simd 1.3.0`) and FPU-free fixed-point Block-Floating-Point `Q1.31` / `Q1.15` across **1D RFFT & CFFT** (power-of-two up to `N = 2^20`, 5-smooth mixed-radix `2^a 3^b 5^c`, and Bluestein arbitrary/prime lengths) plus **separable 2D & 3D** transforms.
 
-Extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time audio plugins, embedded DSP firmware, FPU-less microcontrollers (ESP32-C6 / Cortex-M0), and partitioned convolvers share a single verified FFT crate without heap allocation or convolution engine bloat.
+Extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time audio plugins, embedded DSP firmware, FPU-less microcontrollers (ESP32-C6 / Cortex-M0), scientific computing, and partitioned convolvers share a single verified FFT crate with zero mandatory heap allocation.
 
 ## Highlights
 
-- **Pure Safe `#![no_std]` Rust**: `#![forbid(unsafe_code)]`, zero heap allocations (`alloc` is never linked — not even during setup), `const`-constructible static plans (`RtFftPlan::baseline`, `Q31FftPlan::new`, `Q15FftPlan::new`), and caller-owned scratch.
-- **Auto-Sort Stockham Radix-4 / Radix-8 AoSoA `f32` Engine (`f32`, default)**: `N/2`-point split-complex (`SoA`) kernel with `f64`-derived IEEE-754 RNE twiddle ROM (`163,616 B` default 64-byte-aligned ROM = `65,504 B` per-stage `W^1` + `98,112 B` packed Radix-4 `TW_R4_PKT`; or `16,388 B` single quarter-wave table via `--features compact-fft-rom`).
-- **FPU-Free Q1.31 BFP-32 (`q31`) & Q1.15 BFP-16 (`q15`) Engines**: With `--no-default-features --features q31` (or `q15`), `rtfft` has **zero external dependencies**, compiles **zero `fearless_simd` / `libm` / `f32` / soft-float symbols**, and uses only a `2,052 B` (Q1.31) or `1,026 B` (Q1.15) quarter-wave twiddle ROM (`N = 64 ..= 2048`). `q31` uses a Radix-4 BFP-32 kernel (`1.19×–1.55×` faster than Radix-2 with `0 B` extra ROM), delivering `160.7–164.2 dB` forward SNR at `0 dBFS`, `157.0–162.9 dB` roundtrip SNR, `< 1e-8` Parseval error, and full precision at `-60 dBFS`.
+- **Pure Safe `#![no_std]` Rust**: `#![forbid(unsafe_code)]`, zero mandatory heap allocation (`feature = "alloc"` is strictly opt-in and only adds ergonomic heap-owning Bluestein wrappers `OwnedBluestein*`), `const`-constructible static plans, and caller-owned scratch buffers.
+- **Power-of-Two `f32` Real & Complex Engines (`f32`, default)**:
+  - **`RtFft` / `RtFftPlan` (`N = 64 ..= 16384`)**: Auto-sort Stockham Radix-4 / Radix-8 `AoSoA<W>` RFFT/IRFFT with `f64`-derived IEEE 754 RNE twiddle ROM (`163,616 B` default 64-byte-aligned ROM, or `16,388 B` quarter-wave ROM via `--features compact-fft-rom`), plus zero-scratch progressive staged execution (`forward_step` / `inverse_step`).
+  - **`Backend::auto_tuned()` (`std` + `f32`)**: Single cached `OnceLock` `N = 1024` micro-probe on AVX2 hosts that automatically selects AoSoA-8 on full-width 256-bit cores (EPYC Zen 3/4/5, Xeon) while keeping AoSoA-4 + FMA on split-128-bit Zen 1 — without `unsafe` CPUID.
+  - **`CfftF32Plan` (`N = 2 ..= 1,048,576`)**: Split-complex `SoA` power-of-two CFFT scaling to `2^20` via Bailey Four-Step with L1d-tiled in-register `4×4`/`8×8` SIMD transposes and `8,200 B` two-table $\Theta(\sqrt{N})$ twiddle synthesis.
+- **High-Precision `f64` SIMD Engine (`f64`)**:
+  - **`CfftF64Plan` & `RtFftF64Plan` (`N = 2 ..= 1,048,576`)**: `AoSoA<W>` (`f64x2`/`f64x4`/`f64x8`) with fused `pass0 -> AoSoA<W>` and zero-copy ping-pong parity, `16,400 B` two-table ROM, verified to **`SNR > 290 dB`** (pow2/mixed-radix/2D/3D) and **`SNR > 275 dB`** (Bluestein) against 50-digit `mpmath` golden vectors (`Parseval < 1e-13`).
+- **5-Smooth Mixed-Radix (`2^a 3^b 5^c`) & Bluestein Arbitrary/Prime-Length FFTs**:
+  - **`MixedCfft*Plan` / `MixedRfft*Plan`**: Vertical SIMD (`I_W ⊗ DFT_r`, `0` vector `fneg` on NEON) and Winograd Radix-3/5 codelets across `f32`, `f64`, `Q1.31`, and `Q1.15` (supporting both even and odd real transform lengths).
+  - **`Bluestein*Plan` & `OwnedBluestein*` (`alloc`)**: Exact `u128` `(k * k) % (2 * N)` chirp phase reduction, Gauss 3-mul spectral product in `i64` for fixed-point, and direct dispatch to the `2,052 B` Q1.31 Radix-4 ROM engine for `L <= 2048` (`4.35×–7.11×` speedup over CORDIC).
+- **Separable 2D & 3D Transforms (`nd`)**:
+  - `Fft2d*Plan`, `Rfft2d*Plan`, `Fft3d*Plan`, `Rfft3d*Plan` (`5-smooth` axes) with `OutputLayout::Normal` / `OutputLayout::Transposed` (omitting 50% of global transposes in 2D spectral convolutions), L1d-tiled `W×W` SIMD and `16×16` fixed-point transpositions, and per-pencil BFP exponents with orthogonal axis realignment (`> 140 dB` SNR on quiet pencils under `+60 dB` spatial outliers).
+- **FPU-Free Q1.31 BFP-32 (`q31`) & Q1.15 BFP-16 (`q15`) Engines**:
+  - With `--no-default-features --features q31` (or `q15`, with or without `std`), `rtfft` has **zero external dependencies** and compiles **zero `fearless_simd`, `libm`, `f32`, `f64`, or soft-float symbols**.
+  - CI-enforced embedded assembly guard (`scripts/check-embedded-asm.py`) on `riscv32imac-unknown-none-elf` and `thumbv6m-none-eabi`: **real stack frames `<= 512 B`**, **`0` soft-float symbols**, and **`0` hot-loop panic/bounds-check edges**.
+  - Verified floors: `q31` `160.7–164.2 dB` forward / `157.0–162.9 dB` roundtrip SNR (`0 dBFS`), full dynamic range at `-60 dBFS`; `q15` forward `>= 75 dB @ 0 dBFS` / `>= 72 dB @ -40 dBFS`, roundtrip `>= 72 dB` broadband / `>= 80 dB` sine, RMS `<= 2 LSB @ -40 dBFS`, symmetric saturation at `+6 dBFS`.
 - **Measured `f32` Speedups Over Safe & FFTW-Derived Rust Libraries** (`crates/rtfft-bench`, `forward + normalized 1/N inverse`, `N = 64 ..= 16384`, roundtrip SNR `> 120 dB`):
-  - **x86-64 Zen 1 (`AMD Ryzen 3 PRO 2300U`, AVX2+FMA, `HOST_TESTED`)**: beats **`realfft` (`AoS+1/N`)** by **1.25×–1.84×** (`N = 128 ..= 16384`), **`zldsp-fft` (`SoA+1/N`)** by **1.60×–2.07×** (`N = 128 ..= 16384`), and **`RtFftPlan (scalar)`** beats **`microfft` (`SoA+1/N`)** across all 9 sizes (`N = 64 ..= 16384`) by **1.13×–1.46×**.
-  - **ARM64 (`Cortex-A78 cpu7`, NEON, `HOST_TESTED`)**: beats **`zldsp-fft`** by **1.31×–1.45×** (`N = 128 ..= 16384`), **`realfft`** by **1.37×–1.96×**, and **`RtFftPlan (scalar)`** beats **`microfft`** across all 9 sizes by **1.37×–1.54×**.
-  - **ARM64 (`Moto G53 5G` / Snapdragon SM4350 Kryo 460 Gold `cpu7`, NEON, `DEVICE_VERIFIED`)**: beats **`zldsp-fft`** by **1.43×–1.68×** (`N = 128 ..= 16384`), **`realfft`** by **1.59×–1.79×**, and **`RtFftPlan (scalar)`** beats **`microfft`** across all 9 sizes by **1.30×–1.53×**.
-- **Zero-Extra-RAM / Bit-Identical Staged Execution**: `forward_step(...)` and `inverse_step(...)` distribute FFT stages across real-time audio callbacks (`RtFftPlan`, `Q31FftPlan`, `Q15FftPlan`).
+  - **x86-64 Zen 1 (`AMD Ryzen 3 PRO 2300U`, AVX2+FMA, `HOST_TESTED`)**: beats **`realfft` (`AoS+1/N`)** by **1.25×–1.84×** (`N = 128 ..= 16384`), **`zldsp-fft` (`SoA+1/N`)** by **1.60×–2.07×**, and **`RtFftPlan (scalar)`** beats **`microfft` (`SoA+1/N`)** across all 9 sizes by **1.13×–1.46×**.
+  - **ARM64 (`Cortex-A78 cpu7`, NEON, `HOST_TESTED`)**: beats **`zldsp-fft`** by **1.31×–1.45×**, **`realfft`** by **1.37×–1.96×**, and **`RtFftPlan (scalar)`** beats **`microfft`** by **1.37×–1.54×**.
+  - **ARM64 (`Moto G53 5G` / Snapdragon SM4350 Kryo 460 Gold `cpu7`, NEON, `DEVICE_VERIFIED`)**: beats **`zldsp-fft`** by **1.43×–1.68×**, **`realfft`** by **1.59×–1.79×**, and **`RtFftPlan (scalar)`** beats **`microfft`** by **1.30×–1.53×**.
 
 ---
 
@@ -96,6 +108,35 @@ assert_eq!(sats, 0);
 # Ok::<(), rtfft::FftError>(())
 ```
 
+### Mixed-Radix, Bluestein Prime-Length & 2D Transforms (`f32`)
+
+```rust
+use rtfft::{BluesteinF32Plan, Fft2dF32Plan, MixedRfftF32Plan, OutputLayout};
+
+// 5-smooth real FFT (e.g., 10 ms frame at 48 kHz: N = 480 = 2^5 * 3 * 5)
+let r480 = MixedRfftF32Plan::new(480)?;
+let time_in = [0.5f32; 480];
+let mut spec_re = [0.0f32; 241];
+let mut spec_im = [0.0f32; 241];
+let mut scr480 = [0.0f32; 480 * 4];
+r480.forward(&time_in, &mut spec_re, &mut spec_im, &mut scr480[..r480.scratch_len()])?;
+
+// Prime-length complex FFT (N = 127, zero heap via caller-owned plan_buf)
+let p127 = BluesteinF32Plan::new(127)?;
+let mut plan_buf = [0.0f32; 2 * (127 + 256)];
+let mut scr127 = [0.0f32; 4 * 256];
+p127.init_plan_buf(&mut plan_buf, &mut scr127)?;
+let (mut re, mut im) = ([0.25f32; 127], [0.0f32; 127]);
+p127.forward_in_place(&mut re, &mut im, &plan_buf, &mut scr127)?;
+
+// Separable 2D FFT (5-smooth axes, Transposed layout skips final global transpose)
+let fft2d = Fft2dF32Plan::with_options(16, 15, OutputLayout::Transposed, rtfft::Backend::auto())?;
+let (mut img_re, mut img_im) = ([0.1f32; 16 * 15], [0.0f32; 16 * 15]);
+let mut scr2d = [0.0f32; 2 * 16 * 15 + 64];
+fft2d.forward_in_place(&mut img_re, &mut img_im, &mut scr2d[..fft2d.scratch_len()])?;
+# Ok::<(), rtfft::FftError>(())
+```
+
 ---
 
 ## Multiplatform Benchmarks (`crates/rtfft-bench`)
@@ -135,7 +176,7 @@ All libraries below are benchmarked in a unified workspace binary (`cargo run --
 | 8192 | **30278.9** | 58423.1 | **80807.6** | 118865.4 | **42122.4** | 73587.2 | **105162.9** | 161243.5 |
 | 16384 | **67923.0** | 126077.0 | **166923.0** | 228711.5 | **95937.5** | 157604.2 | **225052.0** | 310456.0 |
 
-Full min/median tables (including `zldsp-fft`, Q1.31 Radix-4 BFP-32 benchmarks, `EPYC` & `Xeon` CI-runner AVX2/AVX-512 evaluations, embedded FPU ISA reports, and convolver integration metrics) are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Full min/median tables (including `zldsp-fft`, Q1.31 Radix-4 BFP-32 benchmarks, `EPYC` & `Xeon` CI-runner AVX2/AVX-512 evaluations, embedded FPU ISA reports, and convolver integration metrics) are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). The architectural literature review and empirical synthesis is in [docs/RESEARCH_SIMD_FFT_RUST.md](docs/RESEARCH_SIMD_FFT_RUST.md).
 
 ---
 
@@ -143,13 +184,14 @@ Full min/median tables (including `zldsp-fft`, Q1.31 Radix-4 BFP-32 benchmarks, 
 
 | Feature | Default | Description |
 |---|---:|---|
-| `f32` | **Yes** | Enables the `f32` SIMD/scalar engines (`RtFft` / `RtFftPlan` `N = 64..=16384`, `CfftF32Plan` `N = 2..=1,048,576`) via `fearless_simd`. |
-| `f64` | No | Enables IEEE 754 `f64` SIMD (`AoSoA<W>` over `f64x2`/`f64x4`/`f64x8`) and scalar engines (`CfftF64Plan`, `RtFftF64Plan`, `N = 2..=1,048,576`, `16,400 B` two-table ROM). |
-| `avx2-wide` | No | Compile-time opt-in to AoSoA-8 (`f32x8`) on AVX2 hosts for `N >= 256` (faster on full-width 256-bit Zen 3+/Xeon; implies `f32`). |
-| `std` | No | Enables runtime CPU feature detection in `Backend::auto()` and cached AoSoA-4/8 micro-probe in `Backend::auto_tuned()` via `fearless_simd?/std` (when `f32` is active; does not enable `f32` on fixed-point builds). |
+| `f32` | **Yes** | Enables `f32` SIMD/scalar engines (`RtFft`, `RtFftPlan`, `CfftF32Plan`, `Mixed*F32Plan`, `BluesteinF32Plan`, `Fft2d/3dF32Plan`, `Rfft2d/3dF32Plan`) via `fearless_simd`. |
+| `f64` | No | Enables IEEE 754 `f64` SIMD (`AoSoA<W>` over `f64x2`/`f64x4`/`f64x8`) and scalar engines (`CfftF64Plan`, `RtFftF64Plan`, `Mixed*F64Plan`, `BluesteinF64Plan`, `Fft2d/3dF64Plan`, `Rfft2d/3dF64Plan`, `16,400 B` two-table ROM). |
+| `avx2-wide` | No | Compile-time opt-in to AoSoA-8 (`f32x8`) on AVX2 hosts for `N >= 256` (faster by `8..26%` on full-width 256-bit Zen 3+/Xeon; implies `f32`). |
+| `std` | No | Enables runtime CPU detection in `Backend::auto()` and cached `OnceLock` AoSoA-4/8 micro-probe in `Backend::auto_tuned()` via `fearless_simd?/std` (does not pull `f32` or `fearless_simd` into `q31`/`q15` builds). |
 | `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave `f32` twiddle table instead of the default `163,616 B` ROM (implies `f32`). |
-| `q31` | No | Enables the FPU-free Q1.31 BFP-32 engine (`q31::Q31FftPlan`, `N = 64..=2048`, `2,052 B` ROM, zero float/SIMD deps). |
-| `q15` | No | Enables the FPU-free Q1.15 BFP-16 engine (`q15::Q15FftPlan`, `N = 64..=2048`, `1,026 B` ROM, zero float/SIMD deps). |
+| `q31` | No | Enables FPU-free Q1.31 BFP-32 engines (`Q31FftPlan`, `Q31CfftPlan`, `Q31Mixed*Plan`, `Q31BluesteinPlan`, `Q31Fft2d/3dPlan`, `2,052 B` ROM, zero float/SIMD deps). |
+| `q15` | No | Enables FPU-free Q1.15 BFP-16 engines (`Q15FftPlan`, `Q15CfftPlan`, `Q15Mixed*Plan`, `Q15BluesteinPlan`, `Q15Fft2d/3dPlan`, `1,026 B` ROM, zero float/SIMD deps). |
+| `alloc` | No | Opt-in ergonomic heap-owning Bluestein wrappers (`OwnedBluesteinF32`, `OwnedBluesteinF64`, `OwnedQ31Bluestein`, `OwnedQ15Bluestein`). All core plans remain 100% `no_alloc`. |
 
 ## License
 

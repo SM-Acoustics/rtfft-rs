@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! AoSoA-`W` (`f64x2` / `f64x4` / `f64x8`) vector abstraction, Radix-4 butterfly, twiddle loader,
-//! and SoA <-> AoSoA packet conversion helpers for `f64_fft`.
+//! and fused `pass0 -> AoSoA-W` kernels for `f64_fft`.
 
-use crate::two_table::twiddle_pow2_f64;
+use crate::two_table::{FRAC_1_SQRT_2_F64, twiddle_pow2_f64};
 use fearless_simd::{Simd, f64x2, f64x4, f64x8, prelude::*};
 
 /// AoSoA-`W` vector operations in `f64` (`W in {2, 4, 8}`).
@@ -56,42 +56,204 @@ impl_f64_vec!(f64x4, 4);
 impl_f64_vec!(f64x8, 8);
 
 #[inline(always)]
-pub(super) fn pack_soa_to_aosoa<const W: usize>(
-    re: &[f64],
-    im: &[f64],
-    dst_lo: &mut [f64],
-    dst_hi: &mut [f64],
-    n: usize,
-) {
-    let half = n >> 1;
-    let pkts_half = half / W;
-    for p in 0..pkts_half {
-        let s = p * W;
-        let d = p * (2 * W);
-        dst_lo[d..d + W].copy_from_slice(&re[s..s + W]);
-        dst_lo[d + W..d + 2 * W].copy_from_slice(&im[s..s + W]);
-        dst_hi[d..d + W].copy_from_slice(&re[half + s..half + s + W]);
-        dst_hi[d + W..d + 2 * W].copy_from_slice(&im[half + s..half + s + W]);
+fn dft4_f64<const INV: bool>(
+    xr: [f64; 4],
+    xi: [f64; 4],
+) -> (f64, f64, f64, f64, f64, f64, f64, f64) {
+    let (a0r, a0i) = (xr[0] + xr[2], xi[0] + xi[2]);
+    let (a1r, a1i) = (xr[0] - xr[2], xi[0] - xi[2]);
+    let (a2r, a2i) = (xr[1] + xr[3], xi[1] + xi[3]);
+    let (a3r, a3i) = (xr[1] - xr[3], xi[1] - xi[3]);
+    if INV {
+        (
+            a0r + a2r,
+            a0i + a2i,
+            a1r - a3i,
+            a1i + a3r,
+            a0r - a2r,
+            a0i - a2i,
+            a1r + a3i,
+            a1i - a3r,
+        )
+    } else {
+        (
+            a0r + a2r,
+            a0i + a2i,
+            a1r + a3i,
+            a1i - a3r,
+            a0r - a2r,
+            a0i - a2i,
+            a1r - a3i,
+            a1i + a3r,
+        )
     }
 }
 
 #[inline(always)]
-pub(super) fn unpack_aosoa_to_soa<const W: usize>(
-    src_lo: &[f64],
-    src_hi: &[f64],
-    re: &mut [f64],
-    im: &mut [f64],
+fn write_r4_aosoa<const W: usize>(dst: &mut [f64; 8], yr: [f64; 4], yi: [f64; 4]) {
+    if W == 4 {
+        dst[0..4].copy_from_slice(&yr);
+        dst[4..8].copy_from_slice(&yi);
+    } else {
+        dst[0] = yr[0];
+        dst[1] = yr[1];
+        dst[2] = yi[0];
+        dst[3] = yi[1];
+        dst[4] = yr[2];
+        dst[5] = yr[3];
+        dst[6] = yi[2];
+        dst[7] = yi[3];
+    }
+}
+
+#[inline(always)]
+fn write_r8_aosoa<const W: usize>(dst: &mut [f64; 16], yr: [f64; 8], yi: [f64; 8]) {
+    if W == 8 {
+        dst[0..8].copy_from_slice(&yr);
+        dst[8..16].copy_from_slice(&yi);
+    } else if W == 4 {
+        dst[0..4].copy_from_slice(&yr[0..4]);
+        dst[4..8].copy_from_slice(&yi[0..4]);
+        dst[8..12].copy_from_slice(&yr[4..8]);
+        dst[12..16].copy_from_slice(&yi[4..8]);
+    } else {
+        for g in 0..4 {
+            let o = g * 4;
+            dst[o] = yr[2 * g];
+            dst[o + 1] = yr[2 * g + 1];
+            dst[o + 2] = yi[2 * g];
+            dst[o + 3] = yi[2 * g + 1];
+        }
+    }
+}
+
+/// Fused Radix-4 pass-0 directly from SoA `(in_re, in_im)` into two-half `AoSoA<W>` (`W in {2, 4}`).
+#[inline(always)]
+pub(super) fn pass0_r4_to_aosoa_f64<const W: usize, const INV: bool>(
+    in_re: &[f64],
+    in_im: &[f64],
+    dst_lo: &mut [f64],
+    dst_hi: &mut [f64],
     n: usize,
+    scale: f64,
 ) {
-    let half = n >> 1;
-    let pkts_half = half / W;
-    for p in 0..pkts_half {
-        let s = p * (2 * W);
-        let d = p * W;
-        re[d..d + W].copy_from_slice(&src_lo[s..s + W]);
-        im[d..d + W].copy_from_slice(&src_lo[s + W..s + 2 * W]);
-        re[half + d..half + d + W].copy_from_slice(&src_hi[s..s + W]);
-        im[half + d..half + d + W].copy_from_slice(&src_hi[s + W..s + 2 * W]);
+    let q = n >> 2;
+    let half_q = q >> 1;
+    let (r0, rest) = in_re[..n].split_at(q);
+    let (r1, rest) = rest.split_at(q);
+    let (r2, r3) = rest.split_at(q);
+    let (i0, rest) = in_im[..n].split_at(q);
+    let (i1, rest) = rest.split_at(q);
+    let (i2, i3) = rest.split_at(q);
+
+    for half in 0..2 {
+        let off = half * half_q;
+        let dst = if half == 0 {
+            &mut dst_lo[..n]
+        } else {
+            &mut dst_hi[..n]
+        };
+        let (chunks, _) = dst.as_chunks_mut::<8>();
+        for (p_rel, out) in chunks.iter_mut().take(half_q).enumerate() {
+            let p = off + p_rel;
+            let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = dft4_f64::<INV>(
+                [r0[p] * scale, r1[p] * scale, r2[p] * scale, r3[p] * scale],
+                [i0[p] * scale, i1[p] * scale, i2[p] * scale, i3[p] * scale],
+            );
+            write_r4_aosoa::<W>(out, [y0r, y1r, y2r, y3r], [y0i, y1i, y2i, y3i]);
+        }
+    }
+}
+
+/// Fused Radix-8 pass-0 directly from SoA `(in_re, in_im)` into two-half `AoSoA<W>` (`W in {2, 4, 8}`).
+#[inline(always)]
+pub(super) fn pass0_r8_to_aosoa_f64<const W: usize, const INV: bool>(
+    in_re: &[f64],
+    in_im: &[f64],
+    dst_lo: &mut [f64],
+    dst_hi: &mut [f64],
+    n: usize,
+    scale: f64,
+) {
+    let q = n >> 3;
+    let half_q = q >> 1;
+    let c = FRAC_1_SQRT_2_F64;
+    let (r0, rest) = in_re[..n].split_at(q);
+    let (r1, rest) = rest.split_at(q);
+    let (r2, rest) = rest.split_at(q);
+    let (r3, rest) = rest.split_at(q);
+    let (r4, rest) = rest.split_at(q);
+    let (r5, rest) = rest.split_at(q);
+    let (r6, r7) = rest.split_at(q);
+    let (i0, rest) = in_im[..n].split_at(q);
+    let (i1, rest) = rest.split_at(q);
+    let (i2, rest) = rest.split_at(q);
+    let (i3, rest) = rest.split_at(q);
+    let (i4, rest) = rest.split_at(q);
+    let (i5, rest) = rest.split_at(q);
+    let (i6, i7) = rest.split_at(q);
+
+    for half in 0..2 {
+        let off = half * half_q;
+        let dst = if half == 0 {
+            &mut dst_lo[..n]
+        } else {
+            &mut dst_hi[..n]
+        };
+        let (chunks, _) = dst.as_chunks_mut::<16>();
+        for (p_rel, out) in chunks.iter_mut().take(half_q).enumerate() {
+            let p = off + p_rel;
+            let (e0r, e0i, e1r, e1i, e2r, e2i, e3r, e3i) = dft4_f64::<INV>(
+                [r0[p] * scale, r2[p] * scale, r4[p] * scale, r6[p] * scale],
+                [i0[p] * scale, i2[p] * scale, i4[p] * scale, i6[p] * scale],
+            );
+            let (o0r, o0i, o1r, o1i, o2r, o2i, o3r, o3i) = dft4_f64::<INV>(
+                [r1[p] * scale, r3[p] * scale, r5[p] * scale, r7[p] * scale],
+                [i1[p] * scale, i3[p] * scale, i5[p] * scale, i7[p] * scale],
+            );
+            let (t1r, t1i, t2r, t2i, t3r, t3i) = if INV {
+                (
+                    (o1r - o1i) * c,
+                    (o1r + o1i) * c,
+                    -o2i,
+                    o2r,
+                    -(o3r + o3i) * c,
+                    (o3r - o3i) * c,
+                )
+            } else {
+                (
+                    (o1r + o1i) * c,
+                    (o1i - o1r) * c,
+                    o2i,
+                    -o2r,
+                    (o3i - o3r) * c,
+                    -(o3r + o3i) * c,
+                )
+            };
+            write_r8_aosoa::<W>(
+                out,
+                [
+                    e0r + o0r,
+                    e1r + t1r,
+                    e2r + t2r,
+                    e3r + t3r,
+                    e0r - o0r,
+                    e1r - t1r,
+                    e2r - t2r,
+                    e3r - t3r,
+                ],
+                [
+                    e0i + o0i,
+                    e1i + t1i,
+                    e2i + t2i,
+                    e3i + t3i,
+                    e0i - o0i,
+                    e1i - t1i,
+                    e2i - t2i,
+                    e3i - t3i,
+                ],
+            );
+        }
     }
 }
 
