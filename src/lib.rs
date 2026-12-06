@@ -1,53 +1,71 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! `rtfft`: allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` real SIMD FFT
-//! (`N = 64 ..= 16384`) built on [`fearless_simd`].
+//! `rtfft`: allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` single real FFT engine crate
+//! covering `f32` SIMD Stockham (`N = 64 ..= 16384`, feature `f32`, enabled by default) and
+//! FPU-free fixed-point block-floating-point Q1.31 (`q31`) / Q1.15 (`q15`, `N = 64 ..= 2048`).
 //!
 //! Extracted from [`rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time
-//! audio, embedded DSP, and spectral applications can use [`RtFftPlan`] and [`RtFft`] directly
-//! without pulling in full convolution engines.
+//! audio, embedded DSP, FPU-less microcontrollers, and spectral applications share one verified
+//! FFT foundation without pulling in full convolution engines.
 //!
 //! ## Core Guarantees
 //! - `#![no_std]` and `#![forbid(unsafe_code)]`; `alloc` is never used (`std` only enables
-//!   runtime CPU feature detection inside [`Backend::auto`]).
-//! - Split-complex (`SoA`) spectra of length `N / 2 + 1` ([`FftSize::bins`]) with
-//!   `spec_im[0] == 0.0` and `spec_im[N / 2] == 0.0`.
-//! - Caller-supplied scratch of `N` floats (zero heap allocation, zero large stack frames).
-//! - Both monolithic (`forward` / `inverse`) and zero-extra-RAM time-distributed progressive
-//!   execution (`forward_step` / `inverse_step`).
-//! - Optional `microfft-fallback` feature enables `MicroFft` as an opt-in scalar engine.
+//!   runtime CPU feature detection inside `Backend::auto`).
+//! - Split-complex (`SoA`) spectra of length `N / 2 + 1` ([`FftSize::bins`]) with zero DC and
+//!   Nyquist imaginary parts.
+//! - Caller-supplied scratch buffers (zero heap allocation, zero large stack frames).
+//! - Monolithic (`forward` / `inverse`) and progressive staged execution (`forward_step` /
+//!   `inverse_step`).
+//! - Strict FPU isolation: `--no-default-features --features q31` (or `q15`) compiles zero
+//!   `fearless_simd`, `libm`, or `f32` symbols.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 /// README code blocks compiled and run as doctests so documentation cannot drift.
-#[cfg(doctest)]
+#[cfg(all(doctest, feature = "f32", feature = "q31"))]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
 
+#[cfg(feature = "f32")]
 mod arch_policy;
+#[cfg(feature = "f32")]
 pub mod backend;
+#[cfg(feature = "f32")]
 mod engines;
 pub mod error;
 pub mod fft;
-#[cfg(feature = "microfft-fallback")]
-pub mod microfft_backend;
+#[cfg(any(feature = "q31", feature = "q15"))]
+mod fixed_round;
+#[cfg(feature = "q15")]
+pub mod q15;
+#[cfg(feature = "q31")]
+pub mod q31;
+#[cfg(feature = "f32")]
 pub mod rt_fft;
+#[cfg(feature = "f32")]
 mod tables;
 
+#[cfg(feature = "f32")]
 pub use backend::Backend;
 pub use error::FftError;
+#[cfg(feature = "f32")]
 pub use fearless_simd::Level;
-pub use fft::{FftEngine, FftSize};
-#[cfg(feature = "microfft-fallback")]
-pub use microfft_backend::MicroFft;
+#[cfg(feature = "f32")]
+pub use fft::FftEngine;
+pub use fft::FftSize;
+#[cfg(feature = "q15")]
+pub use q15::{Q15FftPlan, Q15StepState};
+#[cfg(feature = "q31")]
+pub use q31::{Q31FftPlan, Q31StepState};
+#[cfg(feature = "f32")]
 pub use rt_fft::{RtFft, RtFftPlan};
 
 /// Hidden benchmark hooks for `crates/rtfft-bench` (`AoSoA-8` vs `AoSoA-4` A/B only).
 #[doc(hidden)]
-#[cfg(feature = "__internal_bench")]
+#[cfg(all(feature = "__internal_bench", feature = "f32"))]
 pub mod __internal_bench {
     use crate::engines::aosoa::{
         rfft_forward_aosoa4, rfft_forward_aosoa8, rfft_inverse_aosoa4, rfft_inverse_aosoa8,

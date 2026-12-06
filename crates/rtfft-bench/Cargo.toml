@@ -10,8 +10,9 @@ license = "MPL-2.0"
 publish = false
 
 [dependencies]
-rtfft = { path = "../..", features = ["std", "microfft-fallback", "__internal_bench"] }
+rtfft = { path = "../..", features = ["std", "__internal_bench"] }
 fearless_simd = "1.3.0"
+microfft = { version = "0.6.0", default-features = false, features = ["size-16384"] }
 realfft = "3.4"
 rustfft = "6.2"
 zldsp-fft = { git = "https://github.com/SalatielBM22/zldsp-fft-rs" }

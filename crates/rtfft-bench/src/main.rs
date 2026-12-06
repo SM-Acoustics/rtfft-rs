@@ -4,19 +4,22 @@
 //! Reproducible multi-library real FFT benchmark (`N = 64 ..= 16384`) under a unified contract:
 //! forward RFFT + normalized `1 / N` inverse C2R returning time-domain `y ~= x`.
 
+mod microfft_bench;
+
+use microfft_bench::MicrofftBench;
 use realfft::{RealFftPlanner, num_complex::Complex};
-use rtfft::{Backend, FftSize, MicroFft, RtFftPlan};
+use rtfft::{Backend, FftSize, RtFftPlan};
 use std::hint::black_box;
 use std::time::Instant;
 use zldsp_fft::Rfft as ZlRfft;
 
 #[derive(Clone, Copy)]
-struct Sample {
+pub(crate) struct Sample {
     fwd_ns: f64,
     inv_ns: f64,
 }
 
-trait BenchCase {
+pub(crate) trait BenchCase {
     fn label(&self) -> &'static str;
     fn run_round(&mut self, x: &[f32], calls: usize) -> Sample;
     fn verify(&mut self, x: &[f32]) -> f64;
@@ -34,7 +37,7 @@ fn make_signal(len: usize, seed: u64) -> Vec<f32> {
         .collect()
 }
 
-fn roundtrip_snr(expected: &[f32], got: &[f32]) -> f64 {
+pub(crate) fn roundtrip_snr(expected: &[f32], got: &[f32]) -> f64 {
     let mut sig = 0.0f64;
     let mut err = 0.0f64;
     for (&a, &b) in expected.iter().zip(got.iter()) {
@@ -50,7 +53,7 @@ fn roundtrip_snr(expected: &[f32], got: &[f32]) -> f64 {
     }
 }
 
-fn median_of_batches(calls: usize, mut f: impl FnMut()) -> f64 {
+pub(crate) fn median_of_batches(calls: usize, mut f: impl FnMut()) -> f64 {
     f();
     let mut batches = [0.0f64; 15];
     for slot in &mut batches {
@@ -248,79 +251,6 @@ impl BenchCase for RealfftBench {
             for v in &mut self.out {
                 *v *= self.inv_scale;
             }
-            black_box(&self.out);
-        });
-        Sample { fwd_ns, inv_ns }
-    }
-}
-
-struct MicrofftBench {
-    engine: MicroFft,
-    size: FftSize,
-    re: Vec<f32>,
-    im: Vec<f32>,
-    out: Vec<f32>,
-    scratch: Vec<f32>,
-}
-
-impl MicrofftBench {
-    fn new(size: FftSize) -> Self {
-        let engine = MicroFft::new();
-        Self {
-            engine,
-            size,
-            re: vec![0.0; size.bins()],
-            im: vec![0.0; size.bins()],
-            out: vec![0.0; size.len()],
-            scratch: vec![0.0; engine.scratch_len(size)],
-        }
-    }
-}
-
-impl BenchCase for MicrofftBench {
-    fn label(&self) -> &'static str {
-        "microfft (SoA+1/N)"
-    }
-
-    fn verify(&mut self, x: &[f32]) -> f64 {
-        self.engine
-            .forward(self.size, x, &mut self.re, &mut self.im, &mut self.scratch)
-            .unwrap();
-        self.engine
-            .inverse(
-                self.size,
-                &self.re,
-                &self.im,
-                &mut self.out,
-                &mut self.scratch,
-            )
-            .unwrap();
-        roundtrip_snr(x, &self.out)
-    }
-
-    fn run_round(&mut self, x: &[f32], calls: usize) -> Sample {
-        let fwd_ns = median_of_batches(calls, || {
-            self.engine
-                .forward(
-                    self.size,
-                    black_box(x),
-                    &mut self.re,
-                    &mut self.im,
-                    &mut self.scratch,
-                )
-                .unwrap();
-            black_box(&self.re);
-        });
-        let inv_ns = median_of_batches(calls, || {
-            self.engine
-                .inverse(
-                    self.size,
-                    black_box(&self.re),
-                    black_box(&self.im),
-                    &mut self.out,
-                    &mut self.scratch,
-                )
-                .unwrap();
             black_box(&self.out);
         });
         Sample { fwd_ns, inv_ns }

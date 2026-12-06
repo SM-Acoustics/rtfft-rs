@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Error types returned by [`crate::RtFftPlan`], [`crate::RtFft`], [`crate::FftEngine`], and
-//! [`crate::Backend`].
+//! Error types returned by `RtFftPlan`, `RtFft`, `FftEngine`, `Backend`, `Q31FftPlan`, and
+//! `Q15FftPlan`.
 
 use core::fmt;
 
@@ -25,7 +25,7 @@ pub enum FftError {
     },
     /// Caller-provided scratch buffer is smaller than the required transform workspace.
     ScratchTooSmall {
-        /// Minimum required length in `f32` elements.
+        /// Minimum required length in buffer elements.
         required: usize,
         /// Actual slice length provided.
         provided: usize,
@@ -55,7 +55,7 @@ impl fmt::Display for FftError {
             Self::ScratchTooSmall { required, provided } => {
                 write!(
                     f,
-                    "scratch buffer too small: required {required} f32s, got {provided}"
+                    "scratch buffer too small: required {required} elements, got {provided}"
                 )
             }
             Self::InvalidStep => {

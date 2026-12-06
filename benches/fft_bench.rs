@@ -1,16 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Standalone real FFT benchmark for `rtfft` (`RtFft` / `RtFftPlan` across available SIMD backends,
-//! plus `MicroFft` when `--features microfft-fallback` is enabled).
+//! Standalone real FFT benchmark for `rtfft` (`RtFft` / `RtFftPlan` across available SIMD
+//! backends).
 //!
 //! Run with:
 //! `cargo bench --features std`
-//! or with opt-in scalar `microfft` comparison:
-//! `cargo bench --features "std,microfft-fallback"`
 
-#[cfg(feature = "microfft-fallback")]
-use rtfft::MicroFft;
 use rtfft::{Backend, FftEngine, FftSize, RtFft};
 use std::hint::black_box;
 use std::time::Instant;
@@ -102,8 +98,6 @@ fn main() {
         "Engine", "N", "RFFT(ns)", "IFFT(ns)", "Total(ns)"
     );
     for size in FftSize::ALL {
-        #[cfg(feature = "microfft-fallback")]
-        bench_engine("MicroFft (opt-in scalar)", &MicroFft::new(), size);
         bench_engine("RtFft (scalar)", &rt_scalar, size);
         bench_engine("RtFft (best)", &rt_best, size);
         println!();
