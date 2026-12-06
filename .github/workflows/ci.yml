@@ -32,6 +32,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --no-default-features -- -D warnings
       - run: cargo clippy --no-default-features --features compact-fft-rom -- -D warnings
+      - run: cargo clippy --no-default-features --features avx2-wide -- -D warnings
       - run: cargo clippy --no-default-features --features q31 -- -D warnings
       - run: cargo clippy --no-default-features --features q31,std -- -D warnings
       - run: cargo clippy --no-default-features --features q15 -- -D warnings
@@ -55,12 +56,15 @@ jobs:
       - run: cargo test --no-default-features
       - run: cargo test
       - run: cargo test --features std
+      - run: cargo test --features "std,avx2-wide"
       - run: cargo test --features compact-fft-rom
       - run: cargo test --no-default-features --features q31
       - run: cargo test --no-default-features --features q31,std
       - run: cargo test --no-default-features --features q15
       - run: cargo test --all-features
       - run: cargo test --release --all-features
+      - run: cargo test --release --lib --features std autotune::tests -- --nocapture
+      - run: cargo test --release --test avx2_autotune --features std -- --nocapture
       - run: cargo check -p rtfft-bench
 
   nostd:

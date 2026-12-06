@@ -26,6 +26,9 @@ path = "src/lib.rs"
 default = ["f32"]
 # Enables the f32 SIMD/scalar FFT engine (`RtFft` / `RtFftPlan`) powered by `fearless_simd`.
 f32 = ["dep:fearless_simd", "dep:fearless_simd_macros"]
+# Opt-in compile-time AoSoA-8 (`f32x8`) dispatch on AVX2 hosts (`N >= 256`); faster by 8..26%
+# on full-width 256-bit AVX2 cores (Zen 3+, EPYC, Xeon), slower on split-128-bit Zen 1.
+avx2-wide = ["f32"]
 # Enables runtime CPU feature detection (`Backend::auto()`) via `fearless_simd?/std`
 # when `f32` is enabled (does not pull `f32` or `fearless_simd` into fixed-point builds).
 std = ["fearless_simd?/std"]

@@ -39,7 +39,12 @@ mod stage;
 mod tests;
 mod vec;
 
-#[cfg(any(test, feature = "__internal_bench"))]
+#[cfg(any(
+    test,
+    feature = "__internal_bench",
+    target_arch = "x86",
+    target_arch = "x86_64"
+))]
 use fearless_simd::f32x8;
 use fearless_simd::{Simd, f32x4};
 use pass0::{
@@ -169,8 +174,14 @@ pub(crate) fn rfft_inverse_aosoa4<S: Simd>(
     rfft_inverse_aosoa::<S, f32x4<S>, 4>(simd, spec_re, spec_im, time_out, scratch, m);
 }
 
-/// AoSoA-8 forward real FFT (`f32x8`); bench/oracle only until it wins on hardware.
-#[cfg(any(test, feature = "__internal_bench"))]
+/// AoSoA-8 forward real FFT (`f32x8`), enabled on x86/x86-64 (`Backend::avx2_wide` /
+/// `Backend::auto_tuned` / feature `avx2-wide`), tests, and internal A/B benchmarks.
+#[cfg(any(
+    test,
+    feature = "__internal_bench",
+    target_arch = "x86",
+    target_arch = "x86_64"
+))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_forward_aosoa8<S: Simd>(
     simd: S,
@@ -187,8 +198,13 @@ pub(crate) fn rfft_forward_aosoa8<S: Simd>(
     }
 }
 
-/// AoSoA-8 normalized inverse real FFT (`f32x8`); bench/oracle only (see `rfft_forward_aosoa8`).
-#[cfg(any(test, feature = "__internal_bench"))]
+/// AoSoA-8 normalized inverse real FFT (`f32x8`), see [`rfft_forward_aosoa8`].
+#[cfg(any(
+    test,
+    feature = "__internal_bench",
+    target_arch = "x86",
+    target_arch = "x86_64"
+))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_inverse_aosoa8<S: Simd>(
     simd: S,

@@ -23,12 +23,23 @@ pub(crate) use mul_diff;
 
 /// Returns `true` when `S::f32s::LEN` should dispatch to the AoSoA-4 (`f32x4`) engine.
 ///
-/// AVX2 (`LEN == 8`) runs AoSoA-4 + FMA: AoSoA-8 wins on full-width AVX2 cores (EPYC 7763 /
-/// Zen 3+, Xeon) but loses `9..28%` on Zen 1 (split 128-bit FP), and `Level::Avx2` cannot tell
-/// them apart without CPUID (`core::arch`, forbidden). AVX-512 (`LEN == 16`) uses SoA Stockham.
+/// AVX2 (`LEN == 8`) defaults to AoSoA-4 + FMA: AoSoA-8 wins `8..26%` at `N >= 256` on
+/// full-width AVX2 cores (EPYC 7763 / Zen 3+, Xeon) but loses `9..28%` on Zen 1 (split 128-bit
+/// FP). Use [`crate::Backend::avx2_wide`], feature `avx2-wide`, or [`crate::Backend::auto_tuned`]
+/// to opt into AoSoA-8. AVX-512 (`LEN == 16`) uses SoA Stockham.
 #[inline(always)]
 pub(crate) const fn use_aosoa4_for_lanes(lanes: usize) -> bool {
     lanes == 4 || lanes == 8
+}
+
+/// Returns `true` when AVX2 wide (`AoSoA-8`, `f32x8`) should handle this transform.
+///
+/// Restricted to `m >= 128` (`N >= 256`) because `N = 64` and `N = 128` favor AoSoA-4 across
+/// every measured x86-64 microarchitecture (Zen 1, EPYC Zen 3/4/5, Xeon).
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[inline(always)]
+pub(crate) const fn use_aosoa8_for_lanes(lanes: usize, avx2_wide: bool, m: usize) -> bool {
+    avx2_wide && lanes == 8 && m >= 128
 }
 
 /// Returns `true` when the wide SoA Stockham stage should use `KB = 4` tiling (`S_LEN` in

@@ -15,18 +15,23 @@
 //! - All butterfly stages, R2C/C2R boundary untangling, and output interleaving use safe
 //!   `fearless_simd 1.3.0` operations (`#![forbid(unsafe_code)]`), with clean scalar fallbacks.
 
+mod engine_trait;
 mod plan;
 
 pub use plan::RtFftPlan;
 
 use crate::arch_policy::use_aosoa4_for_lanes;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use crate::arch_policy::use_aosoa8_for_lanes;
 use crate::backend::Backend;
 use crate::engines::aosoa::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use crate::engines::aosoa::{rfft_forward_aosoa8, rfft_inverse_aosoa8};
 use crate::engines::scalar::{rfft_forward_scalar, rfft_inverse_scalar};
 use crate::engines::soa_wide::{rfft_forward_soa_wide, rfft_inverse_soa_wide};
 use crate::engines::staged::{staged_fwd_step, staged_inv_step};
 use crate::error::FftError;
-use crate::fft::{FftEngine, FftSize};
+use crate::fft::FftSize;
 use fearless_simd::{Simd, dispatch, prelude::*};
 use fearless_simd_macros::simd;
 
@@ -182,9 +187,10 @@ impl RtFft {
         if self.backend.is_scalar() || self.backend.level().is_fallback() {
             rfft_forward_scalar(size, time_in, spec_re, spec_im, scratch);
         } else {
+            let avx2_wide = self.backend.is_avx2_wide();
             dispatch!(
                 self.backend.level(),
-                simd => rfft_forward_simd_impl(simd, size, time_in, spec_re, spec_im, scratch)
+                simd => rfft_forward_simd_impl(simd, size, avx2_wide, time_in, spec_re, spec_im, scratch)
             );
         }
         Ok(())
@@ -223,9 +229,10 @@ impl RtFft {
         if self.backend.is_scalar() || self.backend.level().is_fallback() {
             rfft_inverse_scalar(size, spec_re, spec_im, time_out, scratch);
         } else {
+            let avx2_wide = self.backend.is_avx2_wide();
             dispatch!(
                 self.backend.level(),
-                simd => rfft_inverse_simd_impl(simd, size, spec_re, spec_im, time_out, scratch)
+                simd => rfft_inverse_simd_impl(simd, size, avx2_wide, spec_re, spec_im, time_out, scratch)
             );
         }
         Ok(())
@@ -324,12 +331,20 @@ impl RtFft {
 fn rfft_forward_simd_impl<S: Simd>(
     simd: S,
     size: FftSize,
+    avx2_wide: bool,
     time_in: &[f32],
     spec_re: &mut [f32],
     spec_im: &mut [f32],
     scratch: &mut [f32],
 ) {
     let m = size.half_len();
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if use_aosoa8_for_lanes(S::f32s::LEN, avx2_wide, m) {
+        rfft_forward_aosoa8(simd, time_in, spec_re, spec_im, scratch, m);
+        return;
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let _ = avx2_wide;
     if use_aosoa4_for_lanes(S::f32s::LEN) {
         rfft_forward_aosoa4(simd, time_in, spec_re, spec_im, scratch, m);
     } else {
@@ -341,102 +356,23 @@ fn rfft_forward_simd_impl<S: Simd>(
 fn rfft_inverse_simd_impl<S: Simd>(
     simd: S,
     size: FftSize,
+    avx2_wide: bool,
     spec_re: &[f32],
     spec_im: &[f32],
     time_out: &mut [f32],
     scratch: &mut [f32],
 ) {
     let m = size.half_len();
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if use_aosoa8_for_lanes(S::f32s::LEN, avx2_wide, m) {
+        rfft_inverse_aosoa8(simd, spec_re, spec_im, time_out, scratch, m);
+        return;
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let _ = avx2_wide;
     if use_aosoa4_for_lanes(S::f32s::LEN) {
         rfft_inverse_aosoa4(simd, spec_re, spec_im, time_out, scratch, m);
     } else {
         rfft_inverse_soa_wide(simd, spec_re, spec_im, time_out, scratch, m);
-    }
-}
-
-impl FftEngine for RtFft {
-    #[inline]
-    fn name(&self) -> &'static str {
-        Self::name(self)
-    }
-
-    #[inline]
-    fn is_simd(&self) -> bool {
-        Self::is_simd(self)
-    }
-
-    #[inline]
-    fn supports_size(&self, size: FftSize) -> bool {
-        Self::supports_size(self, size)
-    }
-
-    #[inline]
-    fn scratch_len(&self, size: FftSize) -> usize {
-        Self::scratch_len(self, size)
-    }
-
-    #[inline]
-    fn forward(
-        &self,
-        size: FftSize,
-        time_in: &[f32],
-        spec_re: &mut [f32],
-        spec_im: &mut [f32],
-        scratch: &mut [f32],
-    ) -> Result<(), FftError> {
-        Self::forward(self, size, time_in, spec_re, spec_im, scratch)
-    }
-
-    #[inline]
-    fn inverse(
-        &self,
-        size: FftSize,
-        spec_re: &[f32],
-        spec_im: &[f32],
-        time_out: &mut [f32],
-        scratch: &mut [f32],
-    ) -> Result<(), FftError> {
-        Self::inverse(self, size, spec_re, spec_im, time_out, scratch)
-    }
-
-    #[inline]
-    fn supports_staged(&self) -> bool {
-        Self::supports_staged(self)
-    }
-
-    #[inline]
-    fn forward_steps(&self, size: FftSize) -> usize {
-        Self::forward_steps(self, size)
-    }
-
-    #[inline]
-    fn inverse_steps(&self, size: FftSize) -> usize {
-        Self::inverse_steps(self, size)
-    }
-
-    #[inline]
-    fn forward_step(
-        &self,
-        size: FftSize,
-        step: usize,
-        time_in: &[f32],
-        spec_re: &mut [f32],
-        spec_im: &mut [f32],
-        scratch: &mut [f32],
-    ) -> Result<(), FftError> {
-        Self::forward_step(self, size, step, time_in, spec_re, spec_im, scratch)
-    }
-
-    #[inline]
-    fn inverse_step(
-        &self,
-        size: FftSize,
-        step: usize,
-        spec_re: &mut [f32],
-        spec_im: &mut [f32],
-        time_out: &mut [f32],
-        scratch: &mut [f32],
-    ) -> Result<(), FftError> {
-        Self::inverse_step(self, size, step, spec_re, spec_im, time_out, scratch)
     }
 }
