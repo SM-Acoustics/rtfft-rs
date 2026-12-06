@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 from collections import defaultdict
 from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
@@ -145,8 +146,8 @@ def l1d_marker(ax, cpu: str, l1d: dict[str, int], bytes_per_point: int) -> None:
     if kib:
         n = kib * 1024 / bytes_per_point
         ax.axvline(n, color=MUTED, linestyle=":", linewidth=1.5)
-        ax.text(n, 0.97, f" L1d {kib} KiB", transform=ax.get_xaxis_transform(), color=MUTED,
-                va="top", fontsize=11)
+        ax.text(n, 0.03, f" L1d {kib} KiB", transform=ax.get_xaxis_transform(), color=MUTED,
+                va="bottom", fontsize=11)
 
 
 def finish(fig, out_dir: Path, name: str, handles_from=None) -> None:
@@ -257,17 +258,23 @@ def fig_spectrum(spec, out_dir: Path) -> None:
     top.set_ylim(-420, 10)
     fmts = (("f64", "f64 (RtFftF64Plan)", "#338ced"), ("q31", "Q1.31 BFP-32", "#e76624"),
             ("f32", "f32 (RtFftPlan)", "#00a888"), ("q15", "Q1.15 BFP-16", "#d28e05"))
+    # Coherent tones put the quantization error on harmonic / intermodulation bins only, so many
+    # bins carry an exactly-zero residual: plot power-averaged RMS (16-bin window), not per bin.
+    win = 16
     for key, label, color in fmts:
-        ys = [r[f"{key}_err_dbfs"] for r in spec]
-        med = sorted(ys)[len(ys) // 2]
-        bot.plot(x, ys, color=color, linewidth=1.0, alpha=0.9, label=label)
-        bot.text(0.502, med, f" {label}: median {abnt(med, 1)} dBFS", color=TEXT, va="center",
-                 fontsize=12)
+        pw = [10 ** (r[f"{key}_err_dbfs"] / 10) for r in spec]
+        rms = [10 * math.log10(max(sum(pw[i:i + win]) / win, 1e-40))
+               for i in range(0, len(pw) - win + 1, win)]
+        xs = [x[i + win // 2] for i in range(0, len(pw) - win + 1, win)]
+        total = 10 * math.log10(max(sum(pw) / len(pw), 1e-40))
+        bot.plot(xs, rms, color=color, linewidth=2.0, label=label)
+        bot.text(0.498, total + 6, f"{label}: RMS {abnt(total, 1)} dBFS", color=TEXT,
+                 ha="right", va="bottom", fontsize=12)
     bot.set_ylabel("|X - X_ref| (dBFS)")
     bot.set_xlabel("normalized frequency (cycles/sample)")
-    bot.set_title("Residual vs f64 Neumaier DFT oracle of each format's own quantized input",
+    bot.set_title("Residual RMS (16-bin windows) vs f64 Neumaier DFT oracle of each format's own input",
                   loc="left")
-    bot.set_xlim(0, 0.65)
+    bot.set_xlim(0, 0.5)
     for ax in (top, bot):
         ax.grid(True, linestyle="--")
     fig.tight_layout()
