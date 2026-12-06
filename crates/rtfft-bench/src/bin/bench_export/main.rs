@@ -127,9 +127,9 @@ fn main() {
         tuned.name(),
         tuned.is_avx2_wide(),
         if tuned.is_avx2_wide() {
-            "AoSoA-8"
+            "AVX2 AoSoA-8"
         } else {
-            "AoSoA-4 or narrower"
+            "no AoSoA-8: AVX2 uses AoSoA-4, AVX-512 its 16-lane kernel"
         }
     );
 

@@ -30,7 +30,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.ticker import FixedLocator, NullLocator  # noqa: E402
+from matplotlib.ticker import FixedLocator, NullFormatter, NullLocator  # noqa: E402
 
 # Dark theme (validated categorical palette, dark steps, surface #191919).
 SURFACE, FIG_BG, GRID = "#191919", "#111111", "#2c2c2c"
@@ -225,6 +225,7 @@ def bar_panel(ax, data, xlabels_fmt) -> None:
     ax.set_xticks(range(len(ns)))
     ax.set_xticklabels([xlabels_fmt(n) for n in ns])
     ax.set_yscale("log")
+    ax.yaxis.set_minor_formatter(NullFormatter())  # narrow decades otherwise label minors
     ax.grid(True, axis="y", linestyle="--")
 
 

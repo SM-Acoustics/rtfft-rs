@@ -3,78 +3,150 @@ SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 SPDX-License-Identifier: MPL-2.0
 -->
 
-# Benchmarks: `rtfft` (`RtFftPlan` / `RtFft` / `Q31FftPlan`) Across x86-64 & ARM64
+# Benchmarks: `rtfft` vs PFFFT (C) vs KFR (C++20) vs Rust FFT crates, x86-64 / ARM64 / RISC-V
 
-> Empirical host, device, and CI runner timings on non-real-time OSes (`Windows 11 x86_64`, `Android aarch64`, and `GitHub ubuntu-latest`), not formal WCET proofs. Values are formatted to 1 decimal place following IEEE 754 / ABNT NBR 5891:2014 rounding as emitted by [`crates/rtfft-bench`](../crates/rtfft-bench).
+> Empirical timings on non-real-time OSes (Windows 11, Android, GitHub `ubuntu-latest`) and on bare-metal ESP32-C6. They are not WCET proofs. Raw values (`min/median/p95` in ns, GFLOP/s, SNR in dB) live unrounded in [`docs/benchmarks/csv/`](benchmarks/csv). Figures, tables and the text below round with ABNT NBR 5891:2014 (round-half-even). The full per-platform tables (every engine, suite, domain and N) are generated into [`docs/benchmarks/TABLES.md`](benchmarks/TABLES.md) by `scripts/bench_tables.py`.
 
-## Evidence Levels & Contract
+## Evidence levels and contract
 
-- **Evidence labels**:
-  - `HOST_TESTED`: measured directly on developer workstations/devices (`AMD Ryzen 3 PRO 2300U` pinned CPU 2; `ARM64 Cortex-A78` pinned `cpu7`).
-  - `DEVICE_VERIFIED`: measured directly on physical target hardware via ADB (`Moto G53 5G`, Snapdragon SM4350 Kryo 460 Gold `cpu7`).
-  - `CI_VERIFIED`: measured on GitHub Actions `ubuntu-latest` x86-64 runners via `.github/workflows/avx2-aosoa8-ab.yml`.
-- **Workspace harness** (`crates/rtfft-bench`): compares libraries under one strict, equivalent roundtrip contract (**forward RFFT + normalized `1/N` inverse C2R producing `y ≈ x`**, pre-verified to SNR `> 100 dB`, minimum and median of 21 interleaved rounds):
-  - `RtFftPlan` (`rtfft 0.1.0`): pure safe `#![no_std]`, `#![forbid(unsafe_code)]`, zero `alloc`, Stockham auto-sort radix-4/8 AoSoA SIMD + cache-blocked in-place DIT radix-4/8 scalar over `N/2` complex spectrum with built-in `1/N` inverse scaling (`163,616 B` default 64 B-aligned ROM; `16,388 B` under `compact-fft-rom`).
-  - `Q31FftPlan` (`rtfft::q31`): pure integer FPU-free Radix-4 Block-Floating-Point Q1.31 (`N = 64..=2048`, `2,052 B` ROM, zero `f32`/`f64`/soft-float).
-  - `zldsp-fft` (`zldsp-fft-rs`): `#![no_std]` + `alloc` (`fearless_simd 1.3.0`), `forward_soa` + `backward_soa` + explicit `2/N` scaling loop.
-  - `realfft` (`realfft 3.5.1` + `rustfft 6.4.1`): `alloc`, AoS interleaved complex spectrum (`Complex<f32>`), `process_with_scratch` (with input copy into scratch-mutable slice) + explicit `1/N` scaling loop.
-  - `microfft` (`microfft 0.6.0` wrapped in `crates/rtfft-bench`): `#![no_std]` scalar radix-2, `SoA` + `1/N`.
+- **Unified roundtrip contract**: every row times `forward + normalized 1/N inverse` producing `y ~= x`. Roundtrip SNR is verified before timing: `> 100 dB` for f32, `> 260 dB` for f64, `> 140 dB` for Q1.31 and `>= 72 dB` for Q1.15. A case that fails is left out of the CSV and makes the run exit non-zero; every published run had 0 failures. Measurement: 21 rounds whose order rotates between cases, each round a ~2 ms batch (~20 ms on ESP32-C6) after warm-up, reporting min, median and p95. In-place cases include the input copy inside the timed call. GFLOP/s is `5 N log2 N / min_ns` for RFFT and `10 N log2 N / min_ns` for CFFT, mixed-radix, Bluestein and 2D.
+- **CSV schema** (shared by `bench_export`, `native/pffft_bench.c`, `native/kfr_bench.cpp` and the ESP32-C6 firmware): `engine,lang,domain,kind,layout,arch,cpu,evidence_status,n,min_ns,median_ns,p95_ns,gflops,snr_db`.
+- **C/C++ baselines** are built by [`scripts/run_native_bench.sh`](../scripts/run_native_bench.sh) with `clang -O3 -march=native`:
+  - PFFFT is `marton78/pffft@649cf9e`. Its f32 path is SSE1 (4 lanes) on x86, by PFFFT's own design, and NEON on ARM64; its f64 path is AVX or NEON.
+  - KFR is 7.3.0 (`kfrlib/kfr@3f261d7`), C++20, built with `KFR_ARCH=host`.
+  - PFFFT is reported twice. `PFFFT (Ordered+1/N)` is the canonical-order spectrum. `PFFFT (Unordered raw)` keeps PFFFT's internal z-domain order. Both apply `1/N`, so `y ~= x` holds for both.
+  - PFFFT rejects `N = 1000` (no radix-5² support in `new_setup`), so that cell is `n/a`.
+- **License isolation**: PFFFT and KFR (GPLv2+) are fetched at pinned commits into `$TMPDIR` (locally) or `$RUNNER_TEMP` (in CI) and built standalone. No third-party source is committed, KFR is never linked into an MPL-2.0 crate, and only CSV rows are kept.
+
+| Platform (label in CSV) | Evidence | How it was run |
+|---|---|---|
+| `ARM Cortex-A78 (cpu7)` | `HOST_TESTED` | Termux, `taskset 80`, Rust + PFFFT + KFR (clang `-march=native`) |
+| `Snapdragon SM4350 Kryo 460 Gold` (Moto G53 5G) | `DEVICE_VERIFIED` | rooted, `su` + `taskset 80` (`cpu7`, part `0x804`, 2,208 GHz max, `schedutil`). Rust as a static `aarch64-unknown-linux-musl` binary; PFFFT cross-built with `clang -O3 -mcpu=cortex-a76` (Kryo 460 Gold is A76-derived) because the phone has no compiler. No KFR. |
+| `AMD Ryzen 3 PRO 2300U (Zen 1)` | `HOST_TESTED` | Windows 11, clang-cl ABI + Ninja, process affinity CPU 2 (mask `0x4`), High priority |
+| `ESP32-C6 RV32IMAC 160 MHz` | `DEVICE_VERIFIED` | bare metal ([`hardware/esp32c6-bench`](../hardware/esp32c6-bench)), cycle CSR `mpccr` with interrupts masked |
+| `AMD EPYC 9V45` (Zen 5), `AMD EPYC 9V74` (Zen 4), `INTEL XEON PLATINUM 8573C` | `CI_VERIFIED` | [`bench-artifacts.yml`](../.github/workflows/bench-artifacts.yml), `ubuntu-latest`, `taskset -c 1`, all AVX-512 |
+
+The CI rows carry `<lscpu model name> (CI)` as their label rather than one generic `AMD EPYC / Intel Xeon (CI)` label. GitHub assigns a different CPU per job, and those CPUs cannot be compared with each other. Two of the four matrix jobs landed on the same Xeon 8573C model. Between them the median `|Δ|` of all 377 medians was 2,2 %, with p90 at 5,6 %; only the first of the two runs is published.
+
+## Figures
+
+PNG at 300 DPI plus SVG, rendered by `scripts/plot_bench.py`. The bands show min to p95 and the dotted line marks the L1d capacity at 12 B/point.
+
+1. [`01_f32_rfft_pow2`](benchmarks/plots/01_f32_rfft_pow2.png): f32 RFFT, `N = 64..16384`, latency and GFLOP/s per platform.
+2. [`02_f64_and_fourstep`](benchmarks/plots/02_f64_and_fourstep.png): f64 RFFT, and f64 CFFT up to `N = 65536` (the four-step region starts at `N >= 32768`).
+3. [`03_arbitrary_n_and_2d`](benchmarks/plots/03_arbitrary_n_and_2d.png): mixed radix (480, 960, 1000, 1920, 3072), Bluestein primes (127, 499, 1009, 2003) and 2D C2C (32² to 256²).
+4. [`04_spectral_noise_floor`](benchmarks/plots/04_spectral_noise_floor.png): two-tone residual spectra for f64, Q1.31, f32 and Q1.15.
+5. [`05_esp32c6_embedded`](benchmarks/plots/05_esp32c6_embedded.png): ESP32-C6 fixed-point latency against a 48 kHz / 64-sample budget.
+
+![f32 RFFT](benchmarks/plots/01_f32_rfft_pow2.png)
+
+## 1. Results (median latency ratio `rtfft / other`; below 1 means `rtfft` is faster)
+
+### 1.1 f32 RFFT, power of two (`RtFftPlan (auto_tuned)`)
+
+| Platform | vs `PFFFT (Ordered+1/N)` at 256 / 1024 / 4096 / 16384 | vs `KFR` | vs `realfft` |
+|---|---:|---:|---:|
+| Ryzen 2300U (Zen 1) | 0,77 / 0,61 / 0,75 / 0,50 | 0,72 / 0,73 / 0,91 / 0,96 | 0,72 / 0,63 / 0,61 / 0,61 |
+| Cortex-A78 | 1,15 / 1,12 / 1,13 / 1,00 | 0,56 / 0,58 / 0,80 / 0,92 | 0,54 / 0,52 / 0,51 / 0,54 |
+| Kryo 460 Gold | 1,13 / 1,11 / 1,13 / 1,02 | n/a | 0,59 / 0,57 / 0,56 / 0,60 |
+| EPYC 9V45 (Zen 5) | 0,75 / 0,81 / 0,79 / 0,84 | 0,80 / 1,14 / 1,43 / 1,79 | 0,64 / 0,61 / 0,57 / 0,72 |
+| EPYC 9V74 (Zen 4) | 0,92 / 0,86 / 0,85 / 1,23 | 0,69 / 0,83 / 1,04 / 1,82 | 0,70 / 0,65 / 0,68 / 1,12 |
+| Xeon 8573C | 0,94 / 0,87 / 0,85 / 1,11 | 0,81 / 1,14 / 1,20 / 2,15 | 0,74 / 0,66 / 0,62 / 1,12 |
+
+- **x86**: `rtfft` is the fastest f32 RFFT on Zen 1 from `N = 128` up. It beats PFFFT on every x86 host for `N = 256..4096` and on Zen 1 at every N, partly because PFFFT's f32 path is SSE-only there. On AVX-512 hosts PFFFT is 2 % to 16 % faster at `N = 64..128`. KFR overtakes it on AVX-512 hosts from `N >= 1024` (Zen 5, Xeon) or `N >= 4096` (Zen 4). At `N = 16384` it is 1,8x to 2,2x faster than `rtfft`.
+- **ARM64**: PFFFT (NEON) is 11 % to 24 % faster than `rtfft` for `N = 128..8192` on both A78 and Kryo, and within 4 % at 64 and 16384. `PFFFT (Unordered raw)` is faster still. `rtfft` beats KFR on the A78 at every N.
+- **Zen 1 AoSoA choice confirmed**: `auto_tuned` picks AoSoA-4 (`avx2_wide = false`) and runs 2 % to 9 % faster than the forced AoSoA-8 `avx2_wide` plan for `N = 256..16384`. That matches the CI A/B in section H2. On AVX-512 hosts `auto_tuned` equals the `avx512` kernel within ±7 %; the one exception is `N = 4096`, where the auto-tuned run is 10 % to 17 % faster. Forcing AoSoA-8 there loses 24 % to 46 % at `N = 16384`.
+
+### 1.2 f64 and large CFFT
+
+- **f64 RFFT is `rtfft`'s weakest power-of-two path.**
+  - Against KFR: 2,0x to 4,1x slower on x86 and 1,0x to 1,2x slower on the A78 up to `N = 4096`. At `N = 16384` the gap reaches 5,3x on Zen 5.
+  - Against realfft: 1,1x to 3,4x slower.
+  - At `N = 16384` on ARM64 the f64 RFFT leaves the L1d (16384 × 12 B per point, above 64 KiB): 2,5x slower than KFR on the A78, and 3,2x slower than PFFFT on the Kryo.
+- **f32 CFFT** (`CfftF32Plan`) against rustfft:
+  - x86 at `N = 1024..16384`: 1,4x to 2,0x slower on Zen 1 and 2,2x to 3,2x slower on AVX-512 hosts.
+  - x86 at `N = 65536`: 3,8x to 4,7x slower.
+  - ARM64 at `N = 1024..16384`: from 0,84 to 1,37, so close to even.
+  - ARM64 at `N = 65536`: 1,7x to 1,8x slower.
+  - The four-step region (`N >= 32768`) is where the gap widens on every platform.
+
+### 1.3 Arbitrary N and 2D
+
+- **Mixed radix f32 is the clearest regression.** `MixedCfftF32Plan` is 14x to 17x slower than rustfft on x86 and 5x to 8x slower on ARM64. It is also 2,5x to 9,5x slower than KFR, and `MixedCfftF64Plan` is about as fast as f32, which points at a scalar or strided inner loop and not at bandwidth. This is the next optimisation target.
+- **Bluestein**:
+  - ARM64: `BluesteinF32Plan` is faster than rustfft (0,53 to 0,93 on Kryo and A78, except 1,02 at `N = 499` on Kryo) and roughly ties with KFR on the A78 (0,84 to 1,12).
+  - x86: about 2x slower than rustfft and 1,5x to 2,4x slower than KFR.
+- **2D C2C** (`Fft2dF32Plan`, `Normal`):
+  - A78: 10 % to 25 % faster than KFR at 32² to 256².
+  - x86: 1,4x to 2,1x slower on Zen 1 and 2,8x to 6,4x slower on AVX-512 hosts. The gap is largest at 32², where per-row overhead dominates.
+  - `Transposed` output is 4 % to 11 % faster than `Normal` on every platform.
+
+### 1.4 Fixed point on application cores
+
+- On application cores, `Q31FftPlan` (BFP-32, integer only) costs about 9x the f32 SIMD path at `N = 64` on the Kryo and up to 21x on the Kryo, 25x on the A78 and 23x to 53x on x86 at `N = 2048`. It is built for FPU-less MCUs, where section 2 applies.
+- On the Kryo, `Q15FftPlan` is 1,1x to 1,8x slower than Q31.
+- Q31 slows down sharply from `N = 512` to `N = 1024`, where the work grows about 2,2x. The time grows 3,9x on the A78, 3,0x on the Kryo (27,4 µs to 82,5 µs), 2,8x on Zen 1 and Xeon, and 2,3x on Zen 4 and Zen 5.
+
+## 2. ESP32-C6 (RV32IMAC, 160 MHz, bare metal, `DEVICE_VERIFIED`)
+
+![ESP32-C6](benchmarks/plots/05_esp32c6_embedded.png)
+
+- **Timer**:
+  - Espressif's `mpccr` performance counter (CSR `0x7E2`, enabled through `mpcer`/`mpcmr`), read inside `critical_section::with`.
+  - Calibration against the systimer gives 159,976 cycles/µs.
+  - The standard `mcycle` CSR traps on chip revision v0.2 (`Illegal instruction`, `mtval = 0xb0002573`), so `mpccr` is the only usable counter.
+- **Contract**: 0 failures. Q1.31 roundtrip SNR is 150,8 to 162,6 dB and Q1.15 is 73,3 to 79,1 dB.
+- **Stack**: the painted peak is **664 B**, worst case in `Q31Fft2dPlan`. It is measured around one full harness roundtrip, so it includes the harness closure and copy and is an upper bound. `Q15FftPlan` peaks at 260 B and `Q31FftPlan` at 520 B.
+- **Soft-float**: 0 calls in `rtfft` code. `llvm-objdump` of the release ELF finds 170 call sites to ROM soft-float helpers (`__muldf3`, `__adddf3`, …). Every one is in the harness's f64 SNR, statistics and formatting, or in `libm::log10/log2`; none is in a `rtfft::` symbol.
+
+| Case | median | cycles/point | within 1 333,3 µs (48 kHz / 64)? |
+|---|---:|---:|---|
+| `Q31FftPlan` N = 64 / 128 / 256 | 210,3 / 437,0 / 1 017,0 µs | 526 / 546 / 636 | yes / yes / yes |
+| `Q31FftPlan` N = 512 / 1024 / 2048 | 2 130,3 / 4 837,9 / 10 058,8 µs | 666 / 756 / 786 | no |
+| `Q15FftPlan` N = 64 / 128 / 256 | 402,6 / 875,2 / 2 035,0 µs | 1 006 / 1 094 / 1 272 | yes / yes / no |
+| `Q31MixedCfftPlan` N = 480 | 27 541,6 µs | 9 181 | no |
+| `Q31BluesteinPlan` N = 127 / 499 / 1009 | 4 923,6 / 23 012,4 / 50 483,8 µs | 6 203 / 7 379 / 8 005 | no |
+| `Q31Fft2dPlan` 32x32 / 64x64 | 13 085,7 / 54 211,2 µs | 2 045 / 2 118 | no |
+
+- The roundtrip fits a 64-sample hop at 48 kHz up to `N = 256` with Q1.31 and up to `N = 128` with Q1.15.
+- On RV32IMAC, Q1.15 is about 2x slower than Q1.31. The core has no packed 16-bit SIMD, so the Q15 path pays for the widening to the `i32` scratch and the extra saturation work without any lane gain.
+- Mixed radix and Bluestein cost 9 to 14x more cycles per point than the radix-4 RFFT.
+
+## 3. Spectral noise floor (`N = 2048`, coherent two tones)
+
+![Noise floor](benchmarks/plots/04_spectral_noise_floor.png)
+
+The test signal is a `-1 dBFS` tone at bin 137 plus a `-60 dBFS` tone at bin 409, with a rectangular window (coherent sampling, so no leakage). Each format is compared against a direct f64 DFT of its *own* quantized input. The DFT uses Neumaier sums and exact `(i k) mod N` phase indices, so the residual is pure transform error.
+
+| Format | RMS residual (A78) | peak residual | RMS residual (EPYC 9V45, CI) |
+|---|---:|---:|---:|
+| f64 (`RtFftF64Plan`) | -340,4 dBFS | -314,9 dBFS | -340,4 dBFS |
+| Q1.31 (`Q31FftPlan`) | -195,1 dBFS | -167,6 dBFS | -195,1 dBFS |
+| f32 (`RtFftPlan`) | -170,3 dBFS | -149,7 dBFS | -169,9 dBFS |
+| Q1.15 (`Q15FftPlan`) | -117,6 dBFS | -88,6 dBFS | -117,6 dBFS |
+
+- Q1.31 sits about 25 dB below f32, consistent with the 31-bit mantissa against 24 bits.
+- The integer paths are bit-identical across ISAs. The float residuals differ by up to 0,4 dB because of FMA contraction and SIMD width.
+- With 16-bit input quantization, the `-60 dBFS` tone reads `-59,68 dBFS` in Q1.15.
+
+## 4. Reproduce
+
+```sh
+# Rust + PFFFT + KFR on this host (fetches pinned PFFFT/KFR into $TMPDIR, writes one CSV)
+scripts/run_native_bench.sh --out docs/benchmarks/csv/<platform>.csv --cpu "<label>" \
+  --evidence HOST_TESTED --pin "taskset 80" --spectrum docs/benchmarks/csv/spectrum_noise_floor.csv
+# ESP32-C6 (separate workspace; flash + monitor via espflash, parse CSV,/META, lines)
+cd hardware/esp32c6-bench && cargo run --release
+# Figures and tables
+python3 scripts/plot_bench.py --out-dir docs/benchmarks/plots
+python3 scripts/bench_tables.py
+```
 
 ---
 
-## 1. Current Multiplatform `f32` Suite (`crates/rtfft-bench`, `--rounds 21`)
+# Historical evidence (earlier harnesses, kept for traceability)
 
-### 1.1 x86-64 Zen 1 — AMD Ryzen 3 PRO 2300U (`HOST_TESTED`, Windows 11, CPU 2 affinity)
-
-Format: `min / median` (`ns/call` for `forward + normalized inverse`). `RtFftPlan (auto)` selects `fearless_simd::Avx2+FMA` (dispatching AoSoA-4 + FMA). `RtFftPlan (scalar)` beats `microfft (SoA+1/N)` on all 9 sizes (`N = 64..=16384`, `-11.4%` to `-31.4%`).
-
-| N | `RtFftPlan (AVX2+FMA)` | `RtFftPlan (SSE4.2)` | `zldsp-fft (SoA+1/N)` | `realfft (AoS+1/N)` | `RtFftPlan (scalar)` | `microfft (SoA+1/N)` |
-|---:|---:|---:|---:|---:|---:|---:|
-| 64 | 185.7 / 186.9 | **183.5** / **183.5** | 168.3 / 170.4 | 198.4 / 199.3 | **397.7** / **400.0** | 449.1 / 453.3 |
-| 128 | **304.5** / **305.3** | 338.3 / 339.3 | 486.3 / 487.3 | 381.1 / 382.8 | **756.4** / **758.4** | 1009.0 / 1016.8 |
-| 256 | **517.2** / **519.1** | 594.1 / 594.5 | 907.0 / 908.6 | 781.2 / 782.8 | **1568.8** / **1573.8** | 2110.9 / 2114.8 |
-| 512 | **1035.9** / **1041.4** | 1161.7 / 1186.7 | 1950.0 / 1959.4 | 1646.9 / 1650.0 | **3191.4** / **3212.5** | 4451.6 / 4458.6 |
-| 1024 | **2109.4** / **2114.1** | 2362.5 / 2367.2 | 3826.6 / 3832.8 | 3465.6 / 3467.2 | **6731.2** / **6745.3** | 9584.4 / 9637.5 |
-| 2048 | **4137.5** / **4140.6** | 4881.2 / 4906.2 | 8553.1 / 8559.4 | 7609.4 / 7618.8 | **13903.1** / **14112.5** | 20256.2 / 20403.1 |
-| 4096 | **8975.0** / **8993.8** | 10750.0 / 10768.8 | 17625.0 / 17637.5 | 16150.0 / 16156.2 | **29600.0** / **29631.2** | 41912.5 / 42050.0 |
-| 8192 | **19337.5** / **19350.0** | 23037.5 / 23075.0 | 39625.0 / 39662.5 | 34812.5 / 34850.0 | **61537.5** / **61712.5** | 88537.5 / 88587.5 |
-| 16384 | **43000.0** / **43250.0** | 48525.0 / 48950.0 | 81975.0 / 82500.0 | 75925.0 / 76200.0 | **134075.0** / **134225.0** | 172500.0 / 172575.0 |
-
-### 1.2 ARM64 Cortex-A78 (`HOST_TESTED`, `cpu7` via `taskset 80`, NEON 128-bit)
-
-`RtFftPlan (scalar)` beats `microfft (SoA+1/N)` on all 9 sizes (`N = 64..=16384`, `-27.0%` to `-35.1%`).
-
-| N | `RtFftPlan (NEON)` | `zldsp-fft (SoA+1/N)` | `realfft (AoS+1/N)` | `RtFftPlan (scalar)` | `microfft (SoA+1/N)` |
-|---:|---:|---:|---:|---:|---:|
-| 64 | **181.2** / **181.9** | 197.9 / 198.4 | 247.8 / 248.6 | **381.6** / **383.1** | 537.6 / 543.3 |
-| 128 | **350.5** / **351.1** | 458.5 / 462.9 | 610.6 / 611.2 | **856.5** / **865.5** | 1249.1 / 1252.3 |
-| 256 | **689.3** / **689.9** | 944.4 / 948.3 | 1319.7 / 1320.9 | **1752.4** / **1760.2** | 2701.0 / 2703.1 |
-| 512 | **1473.6** / **1475.4** | 2007.2 / 2014.4 | 2757.2 / 2758.4 | **3908.1** / **3921.3** | 5802.3 / 5805.3 |
-| 1024 | **3057.7** / **3057.7** | 4310.1 / 4316.1 | 5938.7 / 5941.1 | **8027.6** / **8107.0** | 12344.9 / 12352.2 |
-| 2048 | **6617.8** / **6622.6** | 9370.2 / 9377.4 | 12656.2 / 12661.0 | **17826.9** / **17848.6** | 26115.4 / 26146.7 |
-| 4096 | **13918.2** / **13923.1** | 20197.1 / 20216.2 | 27274.1 / 27288.5 | **36750.0** / **36865.4** | 55725.9 / 55788.5 |
-| 8192 | **30278.9** / **30307.6** | 43413.4 / 43432.8 | 58423.1 / 58480.6 | **80807.6** / **80875.1** | 118865.4 / 119038.4 |
-| 16384 | **67923.0** / **68038.5** | 97346.2 / 97442.5 | 126077.0 / 126211.8 | **166923.0** / **167057.5** | 228711.5 / 228904.0 |
-
-### 1.3 ARM64 Moto G53 5G — Snapdragon SM4350 Kryo 460 Gold (`DEVICE_VERIFIED`, `cpu7` via `taskset 80`)
-
-Executed via static `aarch64-unknown-linux-musl` binary on rooted hardware (`cpu7` `schedutil`, `2.21 GHz` max). `RtFftPlan (scalar)` beats `microfft (SoA+1/N)` on all 9 sizes (`N = 64..=16384`, `-23.2%` to `-34.8%`).
-
-| N | `RtFftPlan (NEON)` | `zldsp-fft (SoA+1/N)` | `realfft (AoS+1/N)` | `RtFftPlan (scalar)` | `microfft (SoA+1/N)` |
-|---:|---:|---:|---:|---:|---:|
-| 64 | **256.4** / **256.4** | 274.8 / 275.2 | 320.4 / 320.5 | **547.8** / **551.4** | 713.5 / 717.5 |
-| 128 | **497.2** / **497.4** | 709.4 / 710.4 | 790.4 / 790.9 | **1168.1** / **1168.2** | 1662.7 / 1686.8 |
-| 256 | **952.8** / **952.8** | 1429.9 / 1433.1 | 1647.3 / 1647.9 | **2434.3** / **2448.5** | 3568.1 / 3586.4 |
-| 512 | **2022.7** / **2022.7** | 3202.3 / 3202.7 | 3492.0 / 3503.4 | **5205.5** / **5205.9** | 7651.4 / 7659.9 |
-| 1024 | **4126.8** / **4126.8** | 6673.2 / 6678.1 | 7384.4 / 7387.7 | **10948.1** / **11005.9** | 16467.3 / 16468.9 |
-| 2048 | **8994.1** / **8997.4** | 15074.9 / 15084.6 | 16118.2 / 16139.3 | **23440.8** / **23445.7** | 34864.9 / 34987.0 |
-| 4096 | **19091.8** / **19098.3** | 31826.2 / 31842.4 | 33968.1 / 33987.6 | **49267.6** / **49300.1** | 75127.0 / 75218.1 |
-| 8192 | **42122.4** / **42376.2** | 70410.1 / 71907.6 | 73587.2 / 73645.9 | **105162.9** / **105221.2** | 161243.5 / 161849.0 |
-| 16384 | **95937.5** / **112330.8** | 155924.2 / 156132.5 | 157604.2 / 157799.2 | **225052.0** / **225911.5** | 310456.0 / 311015.8 |
-
----
-
-## 2. Q1.31 BFP-32 Fixed-Point Suite (`rtfft-bench --q31 --rounds 21`)
+## H1. Q1.31 BFP-32 Fixed-Point Suite (`rtfft-bench --q31 --rounds 21`)
 
 Pure integer Block-Floating-Point Q1.31 (`rtfft::q31::Q31FftPlan`, `N = 64..=2048`, `2,052 B` ROM, zero `f32`/`f64`/soft-float). Radix-4 BFP-32 keeps the exact `2,052 B` quarter-wave ROM while cutting complex multiplications by `26.2%–32.4%` (`cfft`) and total latency by `15.8%–35.7%` across all three platforms, achieving `160.7–164.2 dB` forward SNR (`f64` oracle), `157.0–162.9 dB` roundtrip SNR at `0 dBFS`, and `< 1e-8` Parseval error.
 
@@ -93,7 +165,7 @@ Embedded `riscv32imac-unknown-none-elf` (`--no-default-features --features q31`)
 
 ---
 
-## 3. Full-Width AVX2 & AVX-512 Dispatch Evaluation (`CI_VERIFIED` + `HOST_TESTED`)
+## H2. Full-Width AVX2 & AVX-512 Dispatch Evaluation (`CI_VERIFIED` + `HOST_TESTED`)
 
 `cargo run --release -p rtfft-bench --bin aosoa8_ab` forces `Level::Avx2` (even on AVX-512 hosts), rotates variant order each round, and reports the **minimum over 21 rounds** of `fwd + inv`. GitHub-hosted runs: `.github/workflows/avx2-aosoa8-ab.yml` (3 `ubuntu-latest` jobs per dispatch). Zen 1 local verification ran on `AMD Ryzen 3 PRO 2300U (Zen 1, Windows 11)` (CPU 2). Negative percentages mean `AoSoA-8` is faster than `AoSoA-4 + FMA`.
 
@@ -113,9 +185,9 @@ Embedded `riscv32imac-unknown-none-elf` (`--no-default-features --features q31`)
 
 ---
 
-## 4. Embedded `no_std` Scalar / FPU & Historical `pffft` / `rtconv-simd` Baselines
+## H3. Embedded `no_std` Scalar / FPU & Historical `pffft` / `rtconv-simd` Baselines
 
-### 4.1 Embedded Scalar Codegen (`Backend::scalar()`, `riscv32imafc` & `thumbv7em`)
+### H3.1 Embedded Scalar Codegen (`Backend::scalar()`, `riscv32imafc` & `thumbv7em`)
 
 `CARGO_PROFILE_RELEASE_LTO=false cargo rustc --release --no-default-features --features f32[,compact-fft-rom] --lib --target <t> -- --emit asm`:
 
@@ -126,9 +198,9 @@ Embedded `riscv32imac-unknown-none-elf` (`--no-default-features --features q31`)
 | `thumbv7em-none-eabihf` | default (`163,616 B`) | 208 | 1,374 | 0 | 168 B |
 | `thumbv7em-none-eabihf` | compact (`16,388 B`) | 184 | 1,508 | 0 | 224 B |
 
-### 4.2 Convolver & `pffft` Historical Baseline Reference (`rtconv-simd` `8fa41c8` / pre-AoSoA-4)
+### H3.2 Convolver & `pffft` Historical Baseline Reference (`rtconv-simd` `8fa41c8` / pre-AoSoA-4)
 
-Before the AoSoA-4 engine landed (so **prior** to the Zen 1 `-25%..-41%` speedup at `N = 8192..16384` shown in Section 1.1), `rtconv-simd` captured differential convolver benchmarks against `NativeFft` (vendored `pffft v1.3.2` C, SSE1 on x86-64 and NEON on ARM64). Raw capture logs remain archived in [ryzen-x86_64.txt](benchmarks/ryzen-x86_64.txt) and [moto-g53-aarch64.txt](benchmarks/moto-g53-aarch64.txt):
+Before the AoSoA-4 engine landed (so **prior** to the Zen 1 `-25%..-41%` speedup at `N = 8192..16384` measured in the earlier Zen 1 harness), `rtconv-simd` captured differential convolver benchmarks against `NativeFft` (vendored `pffft v1.3.2` C, SSE1 on x86-64 and NEON on ARM64). Raw capture logs remain archived in [ryzen-x86_64.txt](benchmarks/ryzen-x86_64.txt) and [moto-g53-aarch64.txt](benchmarks/moto-g53-aarch64.txt):
 
 - **Zen 1 Convolver (48 kHz, `µs/block`, `med`/`p99`)**: `UniformConvolver` (`IR=2048, B=64`): `1.10 / 1.34` (`RtFft` predecessor) vs `1.22 / 1.48` (`pffft`) vs `1.62 / 2.11` (`zldsp-fft`) vs `1.71 / 4.34` (`MicroFft`). `NonUniformConvolver` (`IR=16384, D32..2048`): `2.85 / 29.29` (staged) vs `3.28 / 32.81` (`pffft`).
 - **Moto G53 5G Convolver (48 kHz, `µs/block`, `med`/`p99`)**: `UniformConvolver` (`IR=16384, B=64`): `14.64 / 15.89` vs `14.69 / 16.30` (`pffft`) vs `14.84 / 16.25` (`zldsp-fft`); `NonUniformConvolver`: `2.60 / 54.01` vs `2.60 / 52.24` (`pffft`).
