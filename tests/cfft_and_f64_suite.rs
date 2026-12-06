@@ -4,6 +4,8 @@
 //! Verification suite for PR 2: public split-complex CFFT (`f32`, `f64`, `q31`, `q15`),
 //! `RtFftF64Plan`, Bailey Four-Step (`N > 16384`), and two-table `Theta(sqrt(N))` accuracy.
 
+#![cfg(any(feature = "f32", feature = "f64", feature = "q31", feature = "q15"))]
+
 use std::f64::consts::PI;
 
 struct Rng(u64);
@@ -85,6 +87,7 @@ fn cplx_snr_db(ref_re: &[f64], ref_im: &[f64], cand_re: &[f64], cand_im: &[f64])
     }
 }
 
+#[cfg(any(feature = "f32", feature = "f64", feature = "q31"))]
 fn parseval_err_cplx(in_re: &[f64], in_im: &[f64], out_re: &[f64], out_im: &[f64]) -> f64 {
     let n = in_re.len() as f64;
     let e_t: f64 = in_re.iter().zip(in_im).map(|(&r, &i)| r * r + i * i).sum();

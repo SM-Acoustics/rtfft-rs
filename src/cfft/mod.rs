@@ -7,6 +7,8 @@
 pub(crate) mod f32_core;
 #[cfg(feature = "f32")]
 mod f32_plan;
+#[cfg(feature = "f32")]
+mod f32_simd;
 #[cfg(any(feature = "f32", feature = "f64"))]
 pub(crate) mod four_step;
 

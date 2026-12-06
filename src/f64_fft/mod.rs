@@ -6,6 +6,9 @@
 
 pub(crate) mod aosoa;
 mod plan;
+mod rfft_plan;
 pub(crate) mod scalar;
+mod vec;
 
-pub use plan::{CfftF64Plan, RtFftF64Plan};
+pub use plan::CfftF64Plan;
+pub use rfft_plan::RtFftF64Plan;
