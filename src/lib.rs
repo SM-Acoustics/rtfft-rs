@@ -31,6 +31,8 @@ pub struct ReadmeDoctests;
 
 #[cfg(feature = "f32")]
 mod arch_policy;
+#[cfg(all(feature = "f32", feature = "std"))]
+mod autotune;
 #[cfg(feature = "f32")]
 pub mod backend;
 #[cfg(feature = "f32")]

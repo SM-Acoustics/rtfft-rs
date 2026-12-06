@@ -3,7 +3,6 @@
 
 //! SIMD backend selection (`fearless_simd::Level`), made once at initialization time.
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use crate::error::FftError;
 use fearless_simd::Level;
 
@@ -15,11 +14,16 @@ use fearless_simd::Level;
 pub struct Backend {
     level: Level,
     scalar_override: bool,
+    avx2_wide: bool,
 }
 
 impl Backend {
     /// Selects the fastest SIMD backend available via runtime CPU detection (`std` or `wasm32`),
     /// falling back to [`Self::baseline()`] on pure `#![no_std]` targets.
+    ///
+    /// On AVX2 hosts this defaults to AoSoA-4 + FMA (unless the opt-in `avx2-wide` feature is
+    /// enabled). For automatic selection between AoSoA-4 and AoSoA-8 on AVX2 hosts, use
+    /// [`Self::auto_tuned`] under `std`.
     ///
     /// Call once at setup — never inside a real-time audio callback.
     #[must_use]
@@ -29,8 +33,55 @@ impl Backend {
             Some(level) => Self {
                 level,
                 scalar_override: false,
+                avx2_wide: cfg!(feature = "avx2-wide"),
             },
             None => Self::baseline(),
+        }
+    }
+
+    /// Selects the fastest SIMD backend available and, on AVX2 hosts (without AVX-512), runs a
+    /// single process-cached (`OnceLock`) safe micro-probe at `N = 1024` comparing AoSoA-4 vs
+    /// AoSoA-8 (no CPUID, no `unsafe`).
+    ///
+    /// Split-128-bit cores (AMD Zen 1) select AoSoA-4 + FMA; full-width 256-bit cores (EPYC
+    /// Zen 3/4/5, Intel Xeon) select AoSoA-8 (`N >= 256`). On non-AVX2 hosts (NEON, AVX-512,
+    /// SSE4.2, WASM128) no probe runs.
+    ///
+    /// Call once at setup — never inside a real-time audio callback.
+    #[cfg(feature = "std")]
+    #[must_use]
+    #[inline]
+    pub fn auto_tuned() -> Self {
+        let level = Level::try_detect().unwrap_or_else(Level::baseline);
+        let avx2_wide = crate::autotune::probe_avx2_wide(level);
+        Self {
+            level,
+            scalar_override: false,
+            avx2_wide,
+        }
+    }
+
+    /// Selects AVX2 + FMA with the wide AoSoA-8 (`f32x8`) kernel for `N >= 256` explicitly.
+    ///
+    /// Returns [`FftError::BackendUnavailable`] when AVX2 is not available on the current host
+    /// or target architecture.
+    #[inline]
+    pub fn avx2_wide() -> Result<Self, FftError> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            let lvl = Level::try_detect().unwrap_or_else(Level::baseline);
+            match lvl.as_avx2() {
+                Some(tok) => Ok(Self {
+                    level: Level::Avx2(tok),
+                    scalar_override: false,
+                    avx2_wide: true,
+                }),
+                None => Err(FftError::BackendUnavailable),
+            }
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            Err(FftError::BackendUnavailable)
         }
     }
 
@@ -41,6 +92,7 @@ impl Backend {
         Self {
             level: Level::fallback(),
             scalar_override: true,
+            avx2_wide: false,
         }
     }
 
@@ -51,6 +103,7 @@ impl Backend {
         Self {
             level: Level::baseline(),
             scalar_override: false,
+            avx2_wide: cfg!(feature = "avx2-wide"),
         }
     }
 
@@ -61,6 +114,7 @@ impl Backend {
         Self {
             level,
             scalar_override: false,
+            avx2_wide: cfg!(feature = "avx2-wide"),
         }
     }
 
@@ -71,7 +125,11 @@ impl Backend {
     pub fn try_sse2() -> Result<Self, FftError> {
         let lvl = Self::auto().level;
         match lvl.as_sse2() {
-            Some(tok) => Ok(Self::from_level(Level::Sse2(tok))),
+            Some(tok) => Ok(Self {
+                level: Level::Sse2(tok),
+                scalar_override: false,
+                avx2_wide: false,
+            }),
             None => Err(FftError::BackendUnavailable),
         }
     }
@@ -83,7 +141,11 @@ impl Backend {
     pub fn try_sse4_2() -> Result<Self, FftError> {
         let lvl = Self::auto().level;
         match lvl.as_sse4_2() {
-            Some(tok) => Ok(Self::from_level(Level::Sse4_2(tok))),
+            Some(tok) => Ok(Self {
+                level: Level::Sse4_2(tok),
+                scalar_override: false,
+                avx2_wide: false,
+            }),
             None => Err(FftError::BackendUnavailable),
         }
     }
@@ -107,7 +169,11 @@ impl Backend {
     pub fn try_avx512() -> Result<Self, FftError> {
         let lvl = Self::auto().level;
         match lvl.as_avx512() {
-            Some(tok) => Ok(Self::from_level(Level::Avx512(tok))),
+            Some(tok) => Ok(Self {
+                level: Level::Avx512(tok),
+                scalar_override: false,
+                avx2_wide: false,
+            }),
             None => Err(FftError::BackendUnavailable),
         }
     }
@@ -125,6 +191,24 @@ impl Backend {
     #[inline]
     pub fn is_simd(&self) -> bool {
         !self.scalar_override && !self.level.is_fallback()
+    }
+
+    /// Returns `true` if this backend dispatches the wide AVX2 AoSoA-8 (`f32x8`) kernel.
+    #[must_use]
+    #[inline]
+    pub fn is_avx2_wide(&self) -> bool {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            !self.scalar_override
+                && self.avx2_wide
+                && self.level.as_avx512().is_none()
+                && self.level.as_avx2().is_some()
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            let _ = self.avx2_wide;
+            false
+        }
     }
 
     /// Returns the underlying `fearless_simd::Level`.
@@ -150,7 +234,11 @@ impl Backend {
                 return "fearless_simd::Avx512";
             }
             if self.level.as_avx2().is_some() {
-                return "fearless_simd::Avx2+FMA";
+                return if self.avx2_wide {
+                    "fearless_simd::Avx2+FMA(AoSoA-8)"
+                } else {
+                    "fearless_simd::Avx2+FMA"
+                };
             }
             if self.level.as_sse4_2().is_some() {
                 return "fearless_simd::Sse4_2";
