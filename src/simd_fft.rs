@@ -1577,7 +1577,8 @@ fn rfft_forward_simd_impl<S: Simd>(
     scratch: &mut [f32],
 ) {
     let m = size.half_len();
-    // AVX2 (`LEN == 8`) runs AoSoA-4 + FMA: 256-bit AoSoA-8 loses on Zen 1 (split 128-bit FP).
+    // AVX2 (`LEN == 8`) runs AoSoA-4 + FMA: AoSoA-8 wins on full-width AVX2 but loses `9..28%` on
+    // Zen 1 (split 128-bit FP), and `Level::Avx2` cannot tell them apart (see `simd_fft_aosoa`).
     if S::f32s::LEN == 4 || S::f32s::LEN == 8 {
         rfft_forward_aosoa4(simd, time_in, spec_re, spec_im, scratch, m);
         return;
