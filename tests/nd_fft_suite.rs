@@ -449,9 +449,7 @@ fn nd_q31_2d_3d_and_spatial_outlier_per_pencil_snr_exceed_140_db() {
     let mut rng = Rng::new(0x0000_0051);
     let mut in_re = vec![0i32; rows * cols];
     let mut in_im = vec![0i32; rows * cols];
-    for c in 0..cols {
-        in_re[c] = f64_to_q31(0.85);
-    }
+    in_re[..cols].fill(f64_to_q31(0.85));
     for r in 1..rows {
         for c in 0..cols {
             in_re[r * cols + c] = f64_to_q31(1e-3 * rng.next_f64());
