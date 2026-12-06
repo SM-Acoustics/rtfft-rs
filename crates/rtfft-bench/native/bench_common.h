@@ -10,6 +10,9 @@
 #ifndef RTFFT_BENCH_COMMON_H
 #define RTFFT_BENCH_COMMON_H
 
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 199309L // glibc hides clock_gettime under -std=c11
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
