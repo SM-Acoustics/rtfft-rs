@@ -147,7 +147,7 @@ mod tests {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if let Some(tok) = Level::try_detect().and_then(Level::as_avx2) {
             let wide = probe_avx2_wide(Level::Avx2(tok));
-            std::println!("avx2_probe_forced: winner_aosoa8={wide}");
+            super::std::println!("avx2_probe_forced: winner_aosoa8={wide}");
         }
         let _ = probe_avx2_wide(Level::fallback());
     }
