@@ -268,7 +268,7 @@ def fig_spectrum(spec, out_dir: Path) -> None:
         xs = [x[i + win // 2] for i in range(0, len(pw) - win + 1, win)]
         total = 10 * math.log10(max(sum(pw) / len(pw), 1e-40))
         bot.plot(xs, rms, color=color, linewidth=2.0, label=label)
-        bot.text(0.498, total + 6, f"{label}: RMS {abnt(total, 1)} dBFS", color=TEXT,
+        bot.text(0.498, rms[-1] + 6, f"{label}: RMS {abnt(total, 1)} dBFS", color=TEXT,
                  ha="right", va="bottom", fontsize=12)
     bot.set_ylabel("|X - X_ref| (dBFS)")
     bot.set_xlabel("normalized frequency (cycles/sample)")
