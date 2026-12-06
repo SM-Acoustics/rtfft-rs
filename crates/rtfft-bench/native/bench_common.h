@@ -19,7 +19,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX // windows.h min/max macros break KFR and <algorithm>
 #endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN // skips rpcndr.h (`#define small char` breaks KFR)
+#endif
 #include <windows.h>
+#undef small
 static double bc_now_ns(void) {
     static LARGE_INTEGER f;
     LARGE_INTEGER t;
