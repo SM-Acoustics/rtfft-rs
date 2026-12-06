@@ -24,6 +24,9 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 /// README code blocks compiled and run as doctests so documentation cannot drift.
 #[cfg(all(doctest, feature = "f32", feature = "q31"))]
 #[doc = include_str!("../README.md")]
@@ -35,6 +38,7 @@ mod arch_policy;
 mod autotune;
 #[cfg(any(feature = "f32", feature = "f64"))]
 pub mod backend;
+pub mod bluestein;
 #[cfg(any(feature = "f32", feature = "f64"))]
 pub mod cfft;
 #[cfg(feature = "f32")]
@@ -61,6 +65,25 @@ mod two_table;
 
 #[cfg(any(feature = "f32", feature = "f64"))]
 pub use backend::Backend;
+#[cfg(feature = "f32")]
+pub use bluestein::BluesteinF32Plan;
+#[cfg(feature = "f64")]
+pub use bluestein::BluesteinF64Plan;
+#[cfg(all(feature = "alloc", feature = "f32"))]
+pub use bluestein::OwnedBluesteinF32;
+#[cfg(all(feature = "alloc", feature = "f64"))]
+pub use bluestein::OwnedBluesteinF64;
+#[cfg(all(feature = "alloc", feature = "q15"))]
+pub use bluestein::OwnedQ15Bluestein;
+#[cfg(all(feature = "alloc", feature = "q31"))]
+pub use bluestein::OwnedQ31Bluestein;
+#[cfg(feature = "q15")]
+pub use bluestein::Q15BluesteinPlan;
+#[cfg(feature = "q31")]
+pub use bluestein::Q31BluesteinPlan;
+pub use bluestein::{
+    MAX_BLUESTEIN_SIZE, bluestein_conv_len, bluestein_fixed_plan_len, bluestein_float_plan_len,
+};
 #[cfg(feature = "f32")]
 pub use cfft::CfftF32Plan;
 pub use error::FftError;
