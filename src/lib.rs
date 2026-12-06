@@ -27,6 +27,7 @@
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
 
+mod arch_policy;
 pub mod backend;
 pub mod error;
 pub mod fft;
@@ -35,7 +36,7 @@ pub mod microfft_backend;
 pub mod simd_fft;
 mod simd_fft_aosoa;
 mod simd_fft_stockham;
-mod simd_fft_tables;
+mod tables;
 
 pub use backend::SimdBackend;
 pub use error::FftError;

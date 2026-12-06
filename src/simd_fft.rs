@@ -30,12 +30,10 @@ use crate::simd_fft_stockham::{
     stockham_r8_pass0_time_scalar, stockham_r8_pass0_time_simd,
 };
 #[cfg(feature = "compact-fft-rom")]
-use crate::simd_fft_tables::load_w1_vec;
+use crate::tables::load_w1_vec;
 #[cfg(not(feature = "compact-fft-rom"))]
-use crate::simd_fft_tables::tw_w1_slices;
-use crate::simd_fft_tables::{
-    FRAC_1_SQRT_2_F32, SIMD_FFT_ROM_BYTES, load_w1_f32x4, load_w1_f32x8, twiddle_w1_scalar,
-};
+use crate::tables::tw_w1_slices;
+use crate::tables::{FRAC_1_SQRT_2_F32, load_w1_f32x4, load_w1_f32x8, twiddle_w1_scalar};
 use fearless_simd::{Simd, dispatch, f32x4, f32x8, prelude::*};
 use fearless_simd_macros::simd;
 
@@ -68,7 +66,7 @@ impl SimdFft {
     #[must_use]
     #[inline]
     pub const fn rom_table_bytes() -> usize {
-        SIMD_FFT_ROM_BYTES
+        crate::tables::rom_table_bytes()
     }
 }
 
@@ -1577,9 +1575,7 @@ fn rfft_forward_simd_impl<S: Simd>(
     scratch: &mut [f32],
 ) {
     let m = size.half_len();
-    // AVX2 (`LEN == 8`) runs AoSoA-4 + FMA: AoSoA-8 wins on full-width AVX2 but loses `9..28%` on
-    // Zen 1 (split 128-bit FP), and `Level::Avx2` cannot tell them apart (see `simd_fft_aosoa`).
-    if S::f32s::LEN == 4 || S::f32s::LEN == 8 {
+    if crate::arch_policy::use_aosoa4_for_lanes(S::f32s::LEN) {
         rfft_forward_aosoa4(simd, time_in, spec_re, spec_im, scratch, m);
         return;
     }
@@ -1627,8 +1623,7 @@ fn rfft_inverse_simd_impl<S: Simd>(
     scratch: &mut [f32],
 ) {
     let m = size.half_len();
-    // AVX2 runs AoSoA-4 + FMA (see `rfft_forward_simd_impl`).
-    if S::f32s::LEN == 4 || S::f32s::LEN == 8 {
+    if crate::arch_policy::use_aosoa4_for_lanes(S::f32s::LEN) {
         rfft_inverse_aosoa4(simd, spec_re, spec_im, time_out, scratch, m);
         return;
     }
