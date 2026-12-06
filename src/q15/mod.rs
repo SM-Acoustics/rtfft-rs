@@ -7,6 +7,7 @@
 //! Zero heap allocation, `#![forbid(unsafe_code)]`, FPU-free integer arithmetic using a single
 //! Q1.15 quarter-wave twiddle ROM (`TWIDDLE_COS_Q_2048`, `1,026 B`).
 
+pub mod cfft;
 pub mod helpers;
 mod real;
 mod staged;
@@ -17,6 +18,7 @@ use crate::error::FftError;
 use crate::fft::FftSize;
 use tables::{FIXED_FFT_ROM_BYTES, MAX_Q15_FFT_SIZE};
 
+pub use cfft::{MAX_CFFT_Q15_SIZE, MIN_CFFT_Q15_SIZE, Q15CfftPlan};
 pub use helpers::{
     Q15_HALF, Q15_SCALE_F32, Q15_SCALE_F64, Q15_SHIFT, bfp_downscale_i32_stage, excess_shift_i32,
     f32_to_q15, f64_to_q15, mul_q15, q15_to_f32, q15_to_f64, round_even_sat_q15_from_i64,

@@ -42,7 +42,7 @@ pub(super) fn cmul_part(w: i32, b: i32, v: i32, c: i32) -> i32 {
 /// Multiplication-free initial radix-2 DIT stage (`half == 1`, `W^0 = 1`) for odd `log2(M)`
 /// (`N = 64, 256, 1024`). Returns the maximum output magnitude.
 #[inline(never)]
-fn cfft_stage_r2_half1<B: Words32 + ?Sized>(
+pub(super) fn cfft_stage_r2_half1<B: Words32 + ?Sized>(
     buf: &mut B,
     re0: usize,
     im0: usize,

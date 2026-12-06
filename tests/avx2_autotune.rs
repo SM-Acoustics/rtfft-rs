@@ -5,9 +5,13 @@
 
 #![cfg(feature = "f32")]
 
-use rtfft::{Backend, FftError, FftSize, RtFftPlan};
+use rtfft::{Backend, FftError};
+#[cfg(any(feature = "std", target_arch = "x86", target_arch = "x86_64"))]
+use rtfft::{FftSize, RtFftPlan};
+#[cfg(any(feature = "std", target_arch = "x86", target_arch = "x86_64"))]
 use std::f64::consts::PI;
 
+#[cfg(any(feature = "std", target_arch = "x86", target_arch = "x86_64"))]
 fn deterministic_signal(n: usize, mut x: u64) -> Vec<f32> {
     (0..n)
         .map(|_| {
@@ -19,6 +23,7 @@ fn deterministic_signal(n: usize, mut x: u64) -> Vec<f32> {
         .collect()
 }
 
+#[cfg(any(feature = "std", target_arch = "x86", target_arch = "x86_64"))]
 fn oracle_rfft_f64(x: &[f32]) -> (Vec<f64>, Vec<f64>) {
     let n = x.len();
     let bits = n.trailing_zeros();
@@ -49,6 +54,7 @@ fn oracle_rfft_f64(x: &[f32]) -> (Vec<f64>, Vec<f64>) {
     (re, im)
 }
 
+#[cfg(any(feature = "std", target_arch = "x86", target_arch = "x86_64"))]
 fn verify_backend_all_sizes(backend: Backend) {
     for &size in &FftSize::ALL {
         let plan = RtFftPlan::with_backend(size, backend);

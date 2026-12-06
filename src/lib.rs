@@ -29,15 +29,19 @@
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
 
-#[cfg(feature = "f32")]
+#[cfg(any(feature = "f32", feature = "f64"))]
 mod arch_policy;
 #[cfg(all(feature = "f32", feature = "std"))]
 mod autotune;
-#[cfg(feature = "f32")]
+#[cfg(any(feature = "f32", feature = "f64"))]
 pub mod backend;
+#[cfg(any(feature = "f32", feature = "f64"))]
+pub mod cfft;
 #[cfg(feature = "f32")]
 mod engines;
 pub mod error;
+#[cfg(feature = "f64")]
+pub mod f64_fft;
 pub mod fft;
 #[cfg(any(feature = "q31", feature = "q15"))]
 mod fixed_round;
@@ -49,19 +53,27 @@ pub mod q31;
 pub mod rt_fft;
 #[cfg(feature = "f32")]
 mod tables;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod transpose;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod two_table;
 
-#[cfg(feature = "f32")]
+#[cfg(any(feature = "f32", feature = "f64"))]
 pub use backend::Backend;
-pub use error::FftError;
 #[cfg(feature = "f32")]
+pub use cfft::CfftF32Plan;
+pub use error::FftError;
+#[cfg(feature = "f64")]
+pub use f64_fft::{CfftF64Plan, RtFftF64Plan};
+#[cfg(any(feature = "f32", feature = "f64"))]
 pub use fearless_simd::Level;
 #[cfg(feature = "f32")]
 pub use fft::FftEngine;
 pub use fft::FftSize;
 #[cfg(feature = "q15")]
-pub use q15::{Q15FftPlan, Q15StepState};
+pub use q15::{Q15CfftPlan, Q15FftPlan, Q15StepState};
 #[cfg(feature = "q31")]
-pub use q31::{Q31FftPlan, Q31StepState};
+pub use q31::{Q31CfftPlan, Q31FftPlan, Q31StepState};
 #[cfg(feature = "f32")]
 pub use rt_fft::{RtFft, RtFftPlan};
 

@@ -6,8 +6,8 @@
 use crate::error::FftError;
 use fearless_simd::Level;
 
-/// Pre-validated SIMD backend selection passed to [`crate::RtFftPlan::with_backend`] or
-/// [`crate::RtFft::with_backend`].
+/// Pre-validated SIMD backend selection passed to `RtFftPlan::with_backend`,
+/// `CfftF32Plan::with_backend`, `CfftF64Plan::with_backend`, or `RtFftF64Plan::with_backend`.
 ///
 /// Selection happens strictly at initialization time — never inside a real-time callback.
 #[derive(Clone, Copy, Debug)]
@@ -23,7 +23,7 @@ impl Backend {
     ///
     /// On AVX2 hosts this defaults to AoSoA-4 + FMA (unless the opt-in `avx2-wide` feature is
     /// enabled). For automatic selection between AoSoA-4 and AoSoA-8 on AVX2 hosts, use
-    /// [`Self::auto_tuned`] under `std`.
+    /// `Backend::auto_tuned` under `f32` + `std`.
     ///
     /// Call once at setup — never inside a real-time audio callback.
     #[must_use]
@@ -48,7 +48,7 @@ impl Backend {
     /// SSE4.2, WASM128) no probe runs.
     ///
     /// Call once at setup — never inside a real-time audio callback.
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "f32", feature = "std"))]
     #[must_use]
     #[inline]
     pub fn auto_tuned() -> Self {
