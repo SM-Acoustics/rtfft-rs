@@ -5,6 +5,7 @@
 //! forward RFFT + normalized `1 / N` inverse C2R returning time-domain `y ~= x`.
 
 mod microfft_bench;
+mod q31_bench;
 
 use microfft_bench::MicrofftBench;
 use realfft::{RealFftPlanner, num_complex::Complex};
@@ -257,7 +258,7 @@ impl BenchCase for RealfftBench {
     }
 }
 
-fn host_cpu() -> String {
+pub(crate) fn host_cpu() -> String {
     std::fs::read_to_string("/proc/cpuinfo")
         .ok()
         .and_then(|s| {
@@ -287,6 +288,10 @@ fn parse_rounds() -> usize {
 
 fn main() {
     let rounds = parse_rounds();
+    if std::env::args().any(|a| a == "--q31") {
+        q31_bench::run_q31_bench(rounds);
+        return;
+    }
     let auto = Backend::auto();
     let zl_level = zldsp_fft::detect_level();
     println!(
