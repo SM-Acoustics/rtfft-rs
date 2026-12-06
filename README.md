@@ -143,7 +143,8 @@ Full min/median tables (including `zldsp-fft`, Q1.31 Radix-4 BFP-32 benchmarks, 
 
 | Feature | Default | Description |
 |---|---:|---|
-| `f32` | **Yes** | Enables the `f32` SIMD/scalar engine (`RtFft` / `RtFftPlan`, `N = 64..=16384`) via `fearless_simd`. |
+| `f32` | **Yes** | Enables the `f32` SIMD/scalar engines (`RtFft` / `RtFftPlan` `N = 64..=16384`, `CfftF32Plan` `N = 2..=1,048,576`) via `fearless_simd`. |
+| `f64` | No | Enables IEEE 754 `f64` SIMD (`AoSoA<W>` over `f64x2`/`f64x4`/`f64x8`) and scalar engines (`CfftF64Plan`, `RtFftF64Plan`, `N = 2..=1,048,576`, `16,400 B` two-table ROM). |
 | `avx2-wide` | No | Compile-time opt-in to AoSoA-8 (`f32x8`) on AVX2 hosts for `N >= 256` (faster on full-width 256-bit Zen 3+/Xeon; implies `f32`). |
 | `std` | No | Enables runtime CPU feature detection in `Backend::auto()` and cached AoSoA-4/8 micro-probe in `Backend::auto_tuned()` via `fearless_simd?/std` (when `f32` is active; does not enable `f32` on fixed-point builds). |
 | `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave `f32` twiddle table instead of the default `163,616 B` ROM (implies `f32`). |

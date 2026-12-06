@@ -31,6 +31,7 @@
 //! - **Real-input packing** (Sorensen, Jones, Heideman & Burrus, IEEE Trans. ASSP 35(6), 1987).
 
 mod bfp;
+pub mod cfft;
 mod conv;
 mod plan;
 mod radix4;
@@ -43,6 +44,7 @@ mod tests;
 use crate::fft::FftSize;
 use tables::{FFT_Q31_ROM_BYTES, MAX_Q31_FFT_SIZE};
 
+pub use cfft::{MAX_CFFT_Q31_SIZE, MIN_CFFT_Q31_SIZE, Q31CfftPlan};
 pub use conv::{
     Q31_SCALE_F32, Q31_SCALE_F64, Q31_SHIFT, f32_to_q31, f64_to_q31, q31_to_f32, q31_to_f64,
     round_even_sat_q31_from_i64, sat_q31_sym,

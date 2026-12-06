@@ -33,6 +33,8 @@ jobs:
       - run: cargo clippy --no-default-features -- -D warnings
       - run: cargo clippy --no-default-features --features compact-fft-rom -- -D warnings
       - run: cargo clippy --no-default-features --features avx2-wide -- -D warnings
+      - run: cargo clippy --no-default-features --features f64 -- -D warnings
+      - run: cargo clippy --no-default-features --features "f64,std" -- -D warnings
       - run: cargo clippy --no-default-features --features q31 -- -D warnings
       - run: cargo clippy --no-default-features --features q31,std -- -D warnings
       - run: cargo clippy --no-default-features --features q15 -- -D warnings
@@ -58,6 +60,8 @@ jobs:
       - run: cargo test --features std
       - run: cargo test --features "std,avx2-wide"
       - run: cargo test --features compact-fft-rom
+      - run: cargo test --no-default-features --features f64
+      - run: cargo test --no-default-features --features "f64,std"
       - run: cargo test --no-default-features --features q31
       - run: cargo test --no-default-features --features q31,std
       - run: cargo test --no-default-features --features q15
