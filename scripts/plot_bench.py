@@ -285,7 +285,8 @@ def fig_esp32(rows, meta, out_dir: Path) -> None:
     esp = [r for r in rows if r["arch"] == "riscv32"]
     if not esp:
         return
-    esp.sort(key=lambda r: (r["kind"], r["engine"], r["n"]))
+    kinds = ["rfft_pow2", "mixed_radix", "bluestein_prime", "fft_2d"]
+    esp.sort(key=lambda r: (kinds.index(r["kind"]) if r["kind"] in kinds else 9, r["engine"], r["n"]))
     labels, med, lo, hi = [], [], [], []
     for r in esp:
         n = int(r["n"])
@@ -296,11 +297,14 @@ def fig_esp32(rows, meta, out_dir: Path) -> None:
         hi.append((r["p95_ns"] - r["median_ns"]) / 1e3)
     fig, ax = plt.subplots(figsize=(16, 0.55 * len(esp) + 2.5))
     ys = range(len(esp))
-    colors = ["#e76624" if m > BUDGET_US else "#338ced" for m in med]
+    # Identity = format (Q1.31 slot 1, Q1.15 slot 3); budget state is carried by the label text.
+    colors = ["#00a888" if r["domain"] == "q15" else "#338ced" for r in esp]
     ax.barh(ys, med, xerr=[lo, hi], color=colors, edgecolor=SURFACE, height=0.7,
             error_kw={"ecolor": MUTED, "capsize": 3})
     for y, m in zip(ys, med):
-        ax.text(m * 1.08, y, f"{abnt(m, 1)} us", va="center", color=TEXT, fontsize=11)
+        x = m * 1.08 if m > BUDGET_US or m * 1.6 < BUDGET_US else BUDGET_US * 1.06
+        over = "  (over budget)" if m > BUDGET_US else ""
+        ax.text(x, y, f"{abnt(m, 1)} us{over}", va="center", color=TEXT, fontsize=11)
     ax.axvline(BUDGET_US, color="#eb6263", linestyle="--", linewidth=2)
     ax.text(BUDGET_US * 1.04, len(esp) - 0.4, f"budget 48 kHz / 64 = {abnt(BUDGET_US, 1)} us",
             color=TEXT, fontsize=12, va="top")
@@ -308,11 +312,11 @@ def fig_esp32(rows, meta, out_dir: Path) -> None:
     ax.set_yticklabels(labels)
     ax.invert_yaxis()
     ax.set_xscale("log")
-    ax.set_xlabel("roundtrip latency (us), median, whiskers = min..p95; orange = over budget")
+    ax.set_xlabel("roundtrip latency (us), median, whiskers = min..p95; blue = Q1.31, aqua = Q1.15")
     ax.grid(True, axis="x", linestyle="--")
-    note = (f"stack peak: {meta.get('stack_peak_bytes', 'not measured')} B | "
-            f"soft-float calls in image: {meta.get('soft_float_calls', 'not measured')} | "
-            f"timer: {meta.get('cycle_counter', 'n/a')} @ {meta.get('cpu_mhz', '160')} MHz")
+    note = (f"stack peak (painted): {meta.get('stack_peak_bytes', 'not measured')} B  |  "
+            f"timer: {meta.get('cycle_counter', 'n/a')} @ {meta.get('cpu_mhz', '160')} MHz\n"
+            f"soft-float: {meta.get('soft_float_calls', 'not measured')}")
     ax.set_title(f"ESP32-C6 RV32IMAC, fixed-point roundtrip [{esp[0]['evidence_status']}]\n{note}",
                  loc="left")
     fig.tight_layout()

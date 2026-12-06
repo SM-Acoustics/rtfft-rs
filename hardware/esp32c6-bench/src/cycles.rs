@@ -7,6 +7,8 @@
 //! (`mpcer` 0x7E0, `mpcmr` 0x7E1, `mpccr` 0x7E2; ESP-IDF reads cycles from `mpccr`). With the
 //! `probe-mcycle` feature the standard `mcycle` CSR is read first instead, to check on silicon
 //! whether it is implemented (a trap ends the run with a panic/reset).
+//! Measured on chip revision v0.2: `csrr mcycle` raises `Illegal instruction` (mcause 2,
+//! mtval 0xb0002573), so `mpccr` is the only usable cycle counter.
 
 use core::arch::asm;
 
