@@ -13,8 +13,8 @@ edition = "2024"
 rust-version = "1.89"
 license = "MPL-2.0"
 repository = "https://github.com/SM-Acoustics/rtfft-rs"
-description = "Allocation-free, #![no_std], #![forbid(unsafe_code)] real SIMD FFT engine (N = 64..=16384) with Stockham radix-4/8 passes and time-distributed staged execution."
-keywords = ["fft", "simd", "no-std", "dsp", "audio"]
+description = "Allocation-free, #![no_std], #![forbid(unsafe_code)] real FFT engine (f32 SIMD Stockham and FPU-less Q1.31 / Q1.15 BFP) with time-distributed staged execution."
+keywords = ["fft", "simd", "no-std", "dsp", "fixed-point"]
 categories = ["algorithms", "embedded", "multimedia::audio", "no-std"]
 readme = "README.md"
 
@@ -23,22 +23,25 @@ name = "rtfft"
 path = "src/lib.rs"
 
 [features]
-default = []
+default = ["f32"]
+# Enables the f32 SIMD/scalar FFT engine (`RtFft` / `RtFftPlan`) powered by `fearless_simd`.
+f32 = ["dep:fearless_simd", "dep:fearless_simd_macros"]
 # Enables runtime CPU feature detection (`Backend::auto()`) via `fearless_simd/std`.
-std = ["fearless_simd/std"]
+std = ["f32", "fearless_simd?/std"]
 # Compact 16,388 B single quarter-wave twiddle ROM for Flash-constrained FPU MCUs,
 # replacing the default 163,616 B ROM (65,504 B per-stage W1 tables + 98,112 B packed
 # Radix-4 TW_R4_PKT).
-compact-fft-rom = []
-# Opt-in scalar `microfft 0.6.0` fallback engine (`MicroFft`). Off by default.
-microfft-fallback = ["dep:microfft"]
+compact-fft-rom = ["f32"]
+# Enables the FPU-free Q1.31 (BFP-32) real FFT (`q31::Q31FftPlan`, `N = 64..=2048`).
+q31 = []
+# Enables the FPU-free Q1.15 (BFP-16) real FFT (`q15::Q15FftPlan`, `N = 64..=2048`).
+q15 = []
 # Internal benchmark-only hook exposing un-dispatched kernels to `crates/rtfft-bench`.
-__internal_bench = []
+__internal_bench = ["f32"]
 
 [dependencies]
-fearless_simd = { version = "1.3.0", default-features = false, features = ["force_support_fallback", "libm"] }
-fearless_simd_macros = "0.1.0"
-microfft = { version = "0.6.0", default-features = false, features = ["size-16384"], optional = true }
+fearless_simd = { version = "1.3.0", default-features = false, features = ["force_support_fallback", "libm"], optional = true }
+fearless_simd_macros = { version = "0.1.0", optional = true }
 
 [[bench]]
 name = "fft_bench"

@@ -5,24 +5,24 @@ SPDX-License-Identifier: MPL-2.0
 
 # `rtfft` (`rtfft-rs`)
 
-**Allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` real SIMD FFT (`N = 64 ..= 16384`) in pure Rust**, powered by [`fearless_simd`](https://crates.io/crates/fearless_simd).
+**Allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` real FFT engine in pure Rust**: `f32` SIMD Stockham (`N = 64 ..= 16384`, powered by [`fearless_simd`](https://crates.io/crates/fearless_simd)) and FPU-free fixed-point Block-Floating-Point Q1.31 / Q1.15 (`N = 64 ..= 2048`).
 
-Extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time audio plugins, embedded DSP firmware, and partitioned convolvers can run real-to-complex and `1/N`-normalized complex-to-real transforms directly without heap allocation or pulling in full convolution engines.
+Extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time audio plugins, embedded DSP firmware, FPU-less microcontrollers (ESP32-C6 / Cortex-M0), and partitioned convolvers share a single verified FFT crate without heap allocation or convolution engine bloat.
 
 ## Highlights
 
-- **Pure Safe `#![no_std]` Rust**: `#![forbid(unsafe_code)]`, zero heap allocations (`alloc` is never linked — not even during setup), `const`-constructible static plans (`RtFftPlan::baseline`), and `N`-float caller scratch (`scratch_len == N`).
-- **Auto-Sort Stockham Radix-4 / Radix-8 AoSoA Engine**: `N/2`-point split-complex (`SoA`) kernel with `f64`-derived IEEE-754 RNE twiddle ROM (`163,616 B` default 64-byte-aligned ROM = `65,504 B` per-stage `W^1` + `98,112 B` packed Radix-4 `TW_R4_PKT`; or `16,388 B` single quarter-wave table via `--features compact-fft-rom`).
-- **Measured Speedups Over Safe & FFTW-Derived Rust Libraries** (`crates/rtfft-bench`, `forward + normalized 1/N inverse`, `N = 64 ..= 16384`, roundtrip SNR `> 120 dB`):
+- **Pure Safe `#![no_std]` Rust**: `#![forbid(unsafe_code)]`, zero heap allocations (`alloc` is never linked — not even during setup), `const`-constructible static plans (`RtFftPlan::baseline`, `Q31FftPlan::new`, `Q15FftPlan::new`), and caller-owned scratch.
+- **Auto-Sort Stockham Radix-4 / Radix-8 AoSoA `f32` Engine (`f32`, default)**: `N/2`-point split-complex (`SoA`) kernel with `f64`-derived IEEE-754 RNE twiddle ROM (`163,616 B` default 64-byte-aligned ROM = `65,504 B` per-stage `W^1` + `98,112 B` packed Radix-4 `TW_R4_PKT`; or `16,388 B` single quarter-wave table via `--features compact-fft-rom`).
+- **FPU-Free Q1.31 BFP-32 (`q31`) & Q1.15 BFP-16 (`q15`) Engines**: With `--no-default-features --features q31` (or `q15`), `rtfft` has **zero external dependencies**, compiles **zero `fearless_simd` / `libm` / `f32` / soft-float symbols**, and uses only a `2,052 B` (Q1.31) or `1,026 B` (Q1.15) quarter-wave twiddle ROM (`N = 64 ..= 2048`). `q31` delivers `> 155 dB` forward SNR at `0 dBFS`, `> 140 dB` roundtrip SNR, `< 1e-8` Parseval error, and full precision at `-60 dBFS`.
+- **Measured `f32` Speedups Over Safe & FFTW-Derived Rust Libraries** (`crates/rtfft-bench`, `forward + normalized 1/N inverse`, `N = 64 ..= 16384`, roundtrip SNR `> 120 dB`):
   - **x86-64 Zen 1 (`AMD Ryzen 3 PRO 2300U`, AVX2+FMA, `HOST_TESTED`)**: beats **`realfft` (`AoS+1/N`)** by **1.41×–1.84×** (`N = 128 ..= 16384`), **`zldsp-fft` (`SoA+1/N`)** by **1.74×–2.06×** (`N = 256 ..= 16384`), and **`microfft` (`SoA+1/N`)** by up to **4.12×** (`N = 1024`).
   - **ARM64 (`Cortex-A78 cpu7`, NEON, `HOST_TESTED`)**: beats **`zldsp-fft`** by **1.36×–1.45×** (`N = 128 ..= 16384`), **`realfft`** by **1.37×–1.96×**, and **`microfft`** by up to **3.66×**.
   - **ARM64 (`Moto G53 5G` / Snapdragon SM4350 Kryo 460 Gold `cpu7`, NEON, `DEVICE_VERIFIED`)**: beats **`zldsp-fft`** by **1.45×–1.68×** (`N = 128 ..= 16384`), **`realfft`** by **1.60×–1.78×**, and **`microfft`** by up to **3.56×**.
-- **Zero-Extra-RAM Staged Execution**: `plan.forward_step(...)` and `plan.inverse_step(...)` distribute large FFT stages across real-time audio callbacks in-place with zero extra scratch buffer.
-- **Opt-in Scalar Reference Fallback**: `microfft` is **not** compiled by default; enable `--features microfft-fallback` only if you want `MicroFft`.
+- **Zero-Extra-RAM / Bit-Identical Staged Execution**: `forward_step(...)` and `inverse_step(...)` distribute FFT stages across real-time audio callbacks (`RtFftPlan`, `Q31FftPlan`, `Q15FftPlan`).
 
 ---
 
-## Quick Start
+## Quick Start (`f32`)
 
 ```rust
 use rtfft::{FftSize, RtFftPlan};
@@ -67,6 +67,32 @@ for step in 0..inv_steps {
     let out_slice = if step + 1 == inv_steps { &mut output[..] } else { &mut [] };
     plan.inverse_step(step, &mut spec_re, &mut spec_im, out_slice)?;
 }
+# Ok::<(), rtfft::FftError>(())
+```
+
+### FPU-Less Microcontrollers (`q31::Q31FftPlan`)
+
+On targets without hardware FPU (e.g. `riscv32imac-unknown-none-elf` / ESP32-C6, `thumbv6m-none-eabi` / Cortex-M0), depend on `rtfft` with `default-features = false, features = ["q31"]`:
+
+```rust
+use rtfft::FftSize;
+use rtfft::q31::Q31FftPlan;
+
+const PLAN: Q31FftPlan = match Q31FftPlan::new(FftSize::N256) {
+    Ok(p) => p,
+    Err(_) => panic!("N256 is supported"),
+};
+
+let input = [1i32 << 28; 256];
+let mut spec_re = [0i32; FftSize::N256.bins()];
+let mut spec_im = [0i32; FftSize::N256.bins()];
+let mut output = [0i32; 256];
+let mut scratch = [0i32; PLAN.inverse_scratch_len()]; // 2 * N + 2 = 514 i32s
+
+// `X[k] = ((spec_re[k] + j * spec_im[k]) / 2^31) * 2^exp`
+let exp = PLAN.forward(&input, &mut spec_re, &mut spec_im, &mut scratch)?;
+let sats = PLAN.inverse(&spec_re, &spec_im, exp, &mut output, &mut scratch)?;
+assert_eq!(sats, 0);
 # Ok::<(), rtfft::FftError>(())
 ```
 
@@ -117,9 +143,11 @@ Full min/median tables, `EPYC` & `Xeon` CI-runner AVX2/AVX-512 evaluations, embe
 
 | Feature | Default | Description |
 |---|---:|---|
-| `std` | No | Enables runtime CPU feature detection in `Backend::auto()` (`fearless_simd/std`). |
-| `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave twiddle table instead of the default `163,616 B` ROM. |
-| `microfft-fallback` | No | Opt-in scalar `MicroFft` engine (`microfft 0.6.0`). |
+| `f32` | **Yes** | Enables the `f32` SIMD/scalar engine (`RtFft` / `RtFftPlan`, `N = 64..=16384`) via `fearless_simd`. |
+| `std` | No | Enables runtime CPU feature detection in `Backend::auto()` (`fearless_simd/std`; implies `f32`). |
+| `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave `f32` twiddle table instead of the default `163,616 B` ROM (implies `f32`). |
+| `q31` | No | Enables the FPU-free Q1.31 BFP-32 engine (`q31::Q31FftPlan`, `N = 64..=2048`, `2,052 B` ROM, zero float/SIMD deps). |
+| `q15` | No | Enables the FPU-free Q1.15 BFP-16 engine (`q15::Q15FftPlan`, `N = 64..=2048`, `1,026 B` ROM, zero float/SIMD deps). |
 
 ## License
 

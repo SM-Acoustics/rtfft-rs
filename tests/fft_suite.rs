@@ -1,12 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Verification suite for `rtfft` (`RtFftPlan` + `RtFft` monolithic and staged vs independent
-//! `f64` DFT oracle, Parseval energy conservation, boundary error contracts, and opt-in
-//! `MicroFft` equivalence).
+//! Verification suite for `rtfft` `f32` engines (`RtFftPlan` + `RtFft` monolithic and staged
+//! vs independent `f64` DFT oracle, Parseval energy conservation, and boundary error contracts).
 
-#[cfg(feature = "microfft-fallback")]
-use rtfft::MicroFft;
+#![cfg(feature = "f32")]
+
 use rtfft::{Backend, FftEngine, FftError, FftSize, RtFft, RtFftPlan};
 use std::f64::consts::PI;
 
@@ -367,82 +366,4 @@ fn error_contracts_reject_invalid_sizes_and_buffers() {
         plan.inverse_step(plan.inverse_steps(), &mut re, &mut im, &mut out[..64]),
         Err(FftError::InvalidStep)
     );
-
-    #[cfg(feature = "microfft-fallback")]
-    {
-        let micro = MicroFft::new();
-        assert!(!micro.supports_staged());
-        assert_eq!(micro.forward_steps(FftSize::N64), 1);
-        assert_eq!(micro.inverse_steps(FftSize::N64), 1);
-        assert_eq!(
-            micro.forward_step(FftSize::N64, 1, &x[..64], &mut re, &mut im, &mut scratch),
-            Err(FftError::InvalidStep)
-        );
-        assert_eq!(
-            micro.inverse_step(
-                FftSize::N64,
-                1,
-                &mut re,
-                &mut im,
-                &mut out[..64],
-                &mut scratch
-            ),
-            Err(FftError::InvalidStep)
-        );
-        assert_eq!(
-            micro.forward(FftSize::N64, &x[..64], &mut re, &mut im, &mut scratch[..63]),
-            Err(FftError::ScratchTooSmall {
-                required: 64,
-                provided: 63
-            })
-        );
-    }
-}
-
-#[cfg(feature = "microfft-fallback")]
-#[test]
-fn rt_fft_matches_opt_in_microfft_fallback() {
-    let mut rng = Rng::new(0xFEED_FACE_1234_5678);
-    let engine = RtFft::new();
-    let micro = MicroFft::new();
-
-    for size in FftSize::ALL {
-        let plan = engine.plan(size);
-        let n = plan.len();
-        let bins = plan.bins();
-        let x = rng.vec_f32(n, 0.9);
-
-        let mut s_re = vec![0.0f32; bins];
-        let mut s_im = vec![0.0f32; bins];
-        let mut s_out = vec![0.0f32; n];
-        let mut s_sc = vec![0.0f32; plan.scratch_len()];
-
-        let mut m_re = vec![0.0f32; bins];
-        let mut m_im = vec![0.0f32; bins];
-        let mut m_out = vec![0.0f32; n];
-        let mut m_sc = vec![0.0f32; micro.scratch_len(size)];
-
-        plan.forward(&x, &mut s_re, &mut s_im, &mut s_sc).unwrap();
-        micro
-            .forward(size, &x, &mut m_re, &mut m_im, &mut m_sc)
-            .unwrap();
-
-        let m_re_f64: Vec<f64> = m_re.iter().map(|&v| v as f64).collect();
-        let m_im_f64: Vec<f64> = m_im.iter().map(|&v| v as f64).collect();
-        assert!(
-            snr_db(&m_re_f64, &s_re) > 120.0 && snr_db(&m_im_f64, &s_im) > 120.0,
-            "N={n}: RtFft vs MicroFft forward mismatch"
-        );
-
-        plan.inverse(&s_re, &s_im, &mut s_out, &mut s_sc).unwrap();
-        micro
-            .inverse(size, &m_re, &m_im, &mut m_out, &mut m_sc)
-            .unwrap();
-
-        let m_out_f64: Vec<f64> = m_out.iter().map(|&v| v as f64).collect();
-        assert!(
-            snr_db(&m_out_f64, &s_out) > 120.0,
-            "N={n}: RtFft vs MicroFft inverse mismatch"
-        );
-    }
 }

@@ -32,24 +32,70 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --no-default-features -- -D warnings
       - run: cargo clippy --no-default-features --features compact-fft-rom -- -D warnings
+      - run: cargo clippy --no-default-features --features q31 -- -D warnings
+      - run: cargo clippy --no-default-features --features q15 -- -D warnings
       - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features --features q31
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features --features q15
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features std
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
+      - run: cargo test --no-default-features
       - run: cargo test
       - run: cargo test --features std
       - run: cargo test --features compact-fft-rom
+      - run: cargo test --no-default-features --features q31
+      - run: cargo test --no-default-features --features q15
       - run: cargo test --all-features
+      - run: cargo test --release --all-features
+      - run: cargo check -p rtfft-bench
 
   nostd:
-    name: Embedded no_std Check (thumbv7em + riscv32imac + aarch64-none)
+    name: Embedded no_std & FPU-Less Guard
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: thumbv7em-none-eabihf, riscv32imac-unknown-none-elf, riscv32imafc-unknown-none-elf, aarch64-unknown-none
+          targets: thumbv7em-none-eabihf, thumbv6m-none-eabi, riscv32imac-unknown-none-elf, riscv32imafc-unknown-none-elf, aarch64-unknown-none
+          components: llvm-tools
       - run: cargo check --no-default-features --target thumbv7em-none-eabihf
-      - run: cargo check --no-default-features --features compact-fft-rom --target thumbv7em-none-eabihf
+      - run: cargo check --no-default-features --features "f32,compact-fft-rom" --target thumbv7em-none-eabihf
       - run: cargo check --no-default-features --target riscv32imac-unknown-none-elf
-      - run: cargo check --no-default-features --features compact-fft-rom --target riscv32imafc-unknown-none-elf
-      - run: cargo check --no-default-features --target aarch64-unknown-none
+      - run: cargo check --no-default-features --features q31 --target riscv32imac-unknown-none-elf
+      - run: cargo check --no-default-features --features q15 --target riscv32imac-unknown-none-elf
+      - run: cargo check --no-default-features --features q31 --target thumbv6m-none-eabi
+      - run: cargo check --no-default-features --features q15 --target thumbv6m-none-eabi
+      - run: cargo check --no-default-features --features "f32,compact-fft-rom" --target riscv32imafc-unknown-none-elf
+      - run: cargo check --no-default-features --features f32 --target aarch64-unknown-none
+      - name: Verify zero soft-float and zero f32 symbols on riscv32imac (q31 & q15)
+        shell: bash
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          llvm_nm="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-nm"
+          softfloat_re='(__(add|sub|mul|div|neg|pow)[sd]f[23]|__(eq|ne|lt|le|gt|ge|unord|cmp)[sd]f2|__float(un)?(si|di|ti)[sd]f|__fix(uns)?[sd]f(si|di|ti)|__extendsfdf2|__truncdfsf2|fearless_simd|RtFft|TW_COS_Q|TW_W1|TW_R4|\bf32\b|\bf64\b)'
+
+          for feat in q31 q15; do
+            cargo clean -p rtfft --target riscv32imac-unknown-none-elf --release
+            cargo rustc --lib --release --no-default-features --features "$feat" --target riscv32imac-unknown-none-elf -- --emit=asm,link
+            rlib="target/riscv32imac-unknown-none-elf/release/librtfft.rlib"
+            test -f "$rlib"
+            syms="$("$llvm_nm" -C "$rlib")"
+            if [[ "$feat" == "q31" ]]; then
+              grep -q "Q31FftPlan" <<<"$syms"
+              grep -q "TWIDDLE_COS_Q31_2048" <<<"$syms"
+            else
+              grep -q "Q15FftPlan" <<<"$syms"
+              grep -q "TWIDDLE_COS_Q_2048" <<<"$syms"
+            fi
+            if grep -E -- "$softfloat_re" <<<"$syms"; then
+              echo "ERROR: unexpected soft-float or f32 symbol in riscv32imac $feat rlib"
+              exit 1
+            fi
+            asm_files="$(find target/riscv32imac-unknown-none-elf/release -name "rtfft*.s")"
+            test -n "$asm_files"
+            if grep -E -- "$softfloat_re" $asm_files; then
+              echo "ERROR: unexpected soft-float or f32 reference in riscv32imac $feat asm"
+              exit 1
+            fi
+          done

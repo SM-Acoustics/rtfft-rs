@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Allocation-free, `#![no_std]` FFT engine abstraction ([`FftEngine`]) and [`FftSize`].
+//! Allocation-free, `#![no_std]` FFT size descriptor ([`FftSize`]) and `f32` engine trait
+//! (`FftEngine`).
 //!
 //! Spectra are represented in split-complex (SoA) non-redundant format:
 //! - `spec_re` and `spec_im` each have length `N / 2 + 1` ([`FftSize::bins`]).
@@ -108,7 +109,8 @@ impl FftSize {
     }
 }
 
-/// Core `#![no_std]`, allocation-free multi-size real FFT engine abstraction.
+/// Core `#![no_std]`, allocation-free multi-size `f32` real FFT engine abstraction.
+#[cfg(feature = "f32")]
 pub trait FftEngine {
     /// Human-readable engine name.
     fn name(&self) -> &'static str;
