@@ -2,168 +2,337 @@
 # SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 # SPDX-License-Identifier: MPL-2.0
 
-"""Generate dark-theme benchmark & spectral noise-floor charts for rtfft-rs.
+"""Dark-theme benchmark figures for rtfft-rs (PNG 300 DPI + SVG, legible at 1080p/4K).
 
-Reads CSV files produced by `cargo run --release -p rtfft-bench --bin bench_export`
-and emits high-DPI PNG + SVG artifacts suitable for README, videos, and CI artifacts.
+Reads every unified-schema CSV in --csv-dir (`engine,lang,domain,kind,layout,arch,cpu,
+evidence_status,n,min_ns,median_ns,p95_ns,gflops,snr_db`), the spectrum CSV
+(`bin,freq_norm,...`) and the optional `esp32c6_meta.csv` (`key,value`), and writes:
+
+  01_f32_rfft_pow2      f32 RFFT latency (min..p95 band, L1d marker) + GFLOP/s per platform
+  02_f64_and_fourstep   f64 RFFT and CFFT (up to N = 65536) latency per platform
+  03_arbitrary_n_and_2d mixed-radix, Bluestein and 2D f32 latency per platform
+  04_spectral_noise_floor coherent two-tone spectrum + residual error floor per format
+  05_esp32c6_embedded   ESP32-C6 latency vs the 48 kHz / 64-sample real-time budget
+
+Raw CSV values are plotted unrounded; only on-figure labels use ABNT NBR 5891 (half-even).
 """
+
+from __future__ import annotations
 
 import argparse
 import csv
 from collections import defaultdict
+from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.ticker import FixedLocator, NullLocator  # noqa: E402
 
-PALETTE = {
-    "RtFftPlan (auto)": "#38BDF8",
-    "RtFftPlan (scalar)": "#A78BFA",
-    "zldsp-fft (SoA+1/N)": "#F59E0B",
-    "realfft (AoS+1/N)": "#F43F5E",
-    "Q31FftPlan (BFP-32)": "#34D399",
+# Dark theme (validated categorical palette, dark steps, surface #191919).
+SURFACE, FIG_BG, GRID = "#191919", "#111111", "#2c2c2c"
+TEXT, MUTED = "#efefef", "#9c9c9c"
+SERIES = {  # entity -> (slot color, marker); fixed order, never cycled
+    "rtfft": ("#338ced", "o"),
+    "KFR": ("#e76624", "s"),
+    "PFFFT (Ordered+1/N)": ("#00a888", "^"),
+    "realfft/rustfft": ("#d28e05", "v"),
+    "zldsp-fft": ("#e24d8b", "D"),
+    "microfft": ("#0aac23", "P"),
+    "PFFFT (Unordered raw)": ("#9887ef", "X"),
 }
-
-BG = "#0B1020"
-PANEL = "#11182C"
-GRID = "#23304D"
-TEXT = "#E5EDF8"
-MUTED = "#94A3B8"
-
-
-def style_axes(ax):
-    ax.set_facecolor(PANEL)
-    ax.grid(True, which="both", color=GRID, linestyle="--", linewidth=0.6, alpha=0.8)
-    ax.tick_params(colors=TEXT, labelsize=9)
-    for spine in ax.spines.values():
-        spine.set_color(GRID)
+KNOWN_CPUS = [
+    "ARM Cortex-A78 (cpu7)",
+    "Snapdragon SM4350 Kryo 460 Gold",
+    "AMD Ryzen 3 PRO 2300U (Zen 1)",
+]
+L1D_KIB = {"ARM Cortex-A78 (cpu7)": 64, "Snapdragon SM4350 Kryo 460 Gold": 64,
+           "AMD Ryzen 3 PRO 2300U (Zen 1)": 32}
+RTFFT_ENGINES = {"RtFftPlan (auto_tuned)", "RtFftF64Plan", "CfftF32Plan", "CfftF64Plan",
+                 "MixedCfftF32Plan", "MixedCfftF64Plan", "BluesteinF32Plan", "BluesteinF64Plan",
+                 "Fft2dF32Plan", "Fft2dF64Plan"}
+BUDGET_US = 64 / 48_000 * 1e6  # 1333.3 us
 
 
-def plot_bench(bench_csv: Path, out_dir: Path) -> None:
-    rows_by_engine = defaultdict(list)
-    arch, cpu = "unknown", "unknown"
-    with bench_csv.open(newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            arch = row["arch"]
-            cpu = row["cpu"]
-            rows_by_engine[row["engine"]].append(
-                {
-                    "n": int(row["n"]),
-                    "min_ns": float(row["min_ns"]),
-                    "median_ns": float(row["median_ns"]),
-                    "p95_ns": float(row["p95_ns"]),
-                    "gflops": float(row["gflops"]),
-                    "snr_db": float(row["snr_db"]),
-                }
-            )
+def abnt(x: float, nd: int) -> str:
+    """ABNT NBR 5891:2014 round-half-even for presentation labels only."""
+    return str(Decimal(repr(x)).quantize(Decimal(1).scaleb(-nd), rounding=ROUND_HALF_EVEN))
 
-    fig, (ax_lat, ax_gfl) = plt.subplots(1, 2, figsize=(14, 5.6), facecolor=BG)
-    style_axes(ax_lat)
-    style_axes(ax_gfl)
 
-    for engine, pts in rows_by_engine.items():
-        pts.sort(key=lambda r: r["n"])
-        ns = [p["n"] for p in pts]
-        mins = [p["min_ns"] for p in pts]
-        p95s = [p["p95_ns"] for p in pts]
-        gflops = [p["gflops"] for p in pts]
-        color = PALETTE.get(engine, "#CBD5E1")
-        lw = 2.6 if engine.startswith("RtFftPlan (auto)") else 1.8
+def family(engine: str) -> str | None:
+    if engine in RTFFT_ENGINES:
+        return "rtfft"
+    if engine in ("realfft", "rustfft"):
+        return "realfft/rustfft"
+    return engine if engine in SERIES else None
 
-        ax_lat.plot(ns, mins, marker="o", markersize=4.5, linewidth=lw, color=color, label=engine)
-        ax_lat.fill_between(ns, mins, p95s, color=color, alpha=0.14)
 
-        ax_gfl.plot(ns, gflops, marker="o", markersize=4.5, linewidth=lw, color=color, label=engine)
+def setup_style() -> None:
+    plt.rcParams.update({
+        "figure.facecolor": FIG_BG, "axes.facecolor": SURFACE, "savefig.facecolor": FIG_BG,
+        "text.color": TEXT, "axes.labelcolor": TEXT, "axes.titlecolor": TEXT,
+        "xtick.color": MUTED, "ytick.color": MUTED, "axes.edgecolor": GRID,
+        "grid.color": GRID, "grid.linewidth": 0.8, "font.size": 13, "axes.titlesize": 15,
+        "axes.labelsize": 13, "legend.fontsize": 12, "lines.linewidth": 2.0,
+        "lines.markersize": 8, "svg.fonttype": "none",
+    })
 
-    for ax in (ax_lat, ax_gfl):
-        ax.set_xscale("log", base=2)
-        ax.axvline(2048, color="#64748B", linestyle=":", linewidth=1.1)
-        ax.set_xlabel("FFT Size N (power of two)", color=TEXT, fontsize=10)
 
-    ax_lat.set_yscale("log")
-    ax_lat.set_ylabel("Roundtrip Latency (ns/call, fwd + 1/N inv)", color=TEXT, fontsize=10)
-    ax_lat.set_title("Latency vs N (solid = min, band = min..p95)", color=TEXT, fontsize=11, pad=10)
-    ax_lat.text(2048 * 1.08, ax_lat.get_ylim()[0] * 1.6, "L1d (~32 KiB)", color=MUTED, fontsize=8.5)
+def load(csv_dir: Path):
+    rows, spectrum, meta = [], [], {}
+    for path in sorted(csv_dir.glob("*.csv")):
+        with path.open(newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            fields = reader.fieldnames or []
+            if "engine" in fields:
+                for r in reader:
+                    for k in ("n", "min_ns", "median_ns", "p95_ns", "gflops", "snr_db"):
+                        r[k] = float(r[k])
+                    rows.append(r)
+            elif "bin" in fields:
+                spectrum = [{k: float(v) for k, v in r.items()} for r in reader]
+            elif fields == ["key", "value"]:
+                meta.update({r["key"]: r["value"] for r in reader})
+    return rows, spectrum, meta
 
-    ax_gfl.set_ylabel("Effective Throughput (GFLOP/s, 5N log2 N)", color=TEXT, fontsize=10)
-    ax_gfl.set_title("Throughput vs N (higher is better)", color=TEXT, fontsize=11, pad=10)
 
-    handles, labels = ax_lat.get_legend_handles_labels()
-    fig.legend(
-        handles,
-        labels,
-        loc="lower center",
-        ncol=min(len(labels), 5),
-        frameon=False,
-        labelcolor=TEXT,
-        fontsize=9,
-    )
-    fig.suptitle(
-        f"rtfft-rs Benchmark — {arch} ({cpu})",
-        color=TEXT,
-        fontsize=13,
-        fontweight="bold",
-        y=0.98,
-    )
-    fig.tight_layout(rect=(0.0, 0.08, 1.0, 0.94))
+def platforms(rows, kind: str) -> list[str]:
+    cpus = {r["cpu"] for r in rows if r["kind"] == kind and r["arch"] != "riscv32"}
+    return [c for c in KNOWN_CPUS if c in cpus] + sorted(cpus - set(KNOWN_CPUS))
 
+
+def series(rows, cpu: str, kind: str, domain: str):
+    """{family: sorted rows} for one platform panel."""
+    out = defaultdict(list)
+    for r in rows:
+        fam = family(r["engine"])
+        if fam and r["cpu"] == cpu and r["kind"] == kind and r["domain"] == domain:
+            if r["kind"] == "fft_2d" and r["layout"] != "Normal":
+                continue
+            out[fam].append(r)
+    return {f: sorted(v, key=lambda r: r["n"]) for f, v in out.items()}
+
+
+def evidence(rows, cpu: str) -> str:
+    return "/".join(sorted({r["evidence_status"] for r in rows if r["cpu"] == cpu}))
+
+
+def pow2_axis(ax, ns) -> None:
+    ax.set_xscale("log", base=2)
+    ax.xaxis.set_major_locator(FixedLocator(ns))
+    ax.xaxis.set_minor_locator(NullLocator())
+    ax.set_xticklabels([str(int(n)) for n in ns], rotation=45)
+    ax.grid(True, which="major", linestyle="--")
+
+
+def line_panel(ax, data, ykey: str, band: bool) -> None:
+    for fam in SERIES:
+        if fam not in data:
+            continue
+        color, marker = SERIES[fam]
+        xs = [r["n"] for r in data[fam]]
+        ax.plot(xs, [r[ykey] for r in data[fam]], color=color, marker=marker, label=fam,
+                markeredgecolor=SURFACE, markeredgewidth=1.5)
+        if band:
+            ax.fill_between(xs, [r["min_ns"] for r in data[fam]], [r["p95_ns"] for r in data[fam]],
+                            color=color, alpha=0.18, linewidth=0)
+
+
+def l1d_marker(ax, cpu: str, l1d: dict[str, int], bytes_per_point: int) -> None:
+    kib = l1d.get(cpu)
+    if kib:
+        n = kib * 1024 / bytes_per_point
+        ax.axvline(n, color=MUTED, linestyle=":", linewidth=1.5)
+        ax.text(n, 0.97, f" L1d {kib} KiB", transform=ax.get_xaxis_transform(), color=MUTED,
+                va="top", fontsize=11)
+
+
+def finish(fig, out_dir: Path, name: str, handles_from=None) -> None:
+    if handles_from is not None:
+        seen = {}
+        for ax in handles_from:
+            for h, lab in zip(*ax.get_legend_handles_labels()):
+                seen.setdefault(lab, h)
+        order = [f for f in SERIES if f in seen]
+        fig.legend([seen[f] for f in order], order, loc="upper center", ncol=min(len(order), 7),
+                   frameon=False, bbox_to_anchor=(0.5, 1.0))
     for ext in ("png", "svg"):
-        fig.savefig(out_dir / f"bench_latency_gflops.{ext}", dpi=300, facecolor=BG)
+        fig.savefig(out_dir / f"{name}.{ext}", dpi=300, bbox_inches="tight")
     plt.close(fig)
+    print(f"wrote {out_dir / name}.{{png,svg}}")
 
 
-def plot_spectrum(spectrum_csv: Path, out_dir: Path) -> None:
-    bins, f32_mag, q31_mag, f32_err, q31_err = [], [], [], [], []
-    with spectrum_csv.open(newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            bins.append(int(row["bin"]))
-            f32_mag.append(float(row["f32_mag_dbfs"]))
-            q31_mag.append(float(row["q31_mag_dbfs"]))
-            f32_err.append(float(row["f32_err_dbfs"]))
-            q31_err.append(float(row["q31_err_dbfs"]))
+def fig_rfft_f32(rows, out_dir: Path, l1d) -> None:
+    cpus = platforms(rows, "rfft_pow2")
+    if not cpus:
+        return
+    fig, axes = plt.subplots(len(cpus), 2, figsize=(17, 4.6 * len(cpus) + 1), squeeze=False)
+    for (lat, gf), cpu in zip(axes, cpus):
+        data = series(rows, cpu, "rfft_pow2", "f32")
+        line_panel(lat, data, "median_ns", band=True)
+        line_panel(gf, data, "gflops", band=False)
+        ns = sorted({r["n"] for v in data.values() for r in v})
+        for ax in (lat, gf):
+            pow2_axis(ax, ns)
+            l1d_marker(ax, cpu, l1d, 12)  # x + spectrum + scratch, f32
+        lat.set_yscale("log")
+        lat.set_ylabel("roundtrip latency (ns)\nmedian, band = min..p95")
+        gf.set_ylabel("GFLOP/s (5 N log2 N / min)")
+        lat.set_title(f"{cpu}  [{evidence(rows, cpu)}]", loc="left")
+        gf.set_title("throughput", loc="left")
+    for ax in axes[-1]:
+        ax.set_xlabel("N (real samples)")
+    fig.suptitle("f32 RFFT roundtrip (forward + 1/N inverse), lower latency is better",
+                 y=1.03, fontsize=17)
+    fig.tight_layout()
+    finish(fig, out_dir, "01_f32_rfft_pow2", handles_from=axes.flat)
 
-    fig, (ax_mag, ax_err) = plt.subplots(2, 1, figsize=(13, 6.8), sharex=True, facecolor=BG)
-    style_axes(ax_mag)
-    style_axes(ax_err)
 
-    ax_mag.plot(bins, f32_mag, color="#38BDF8", linewidth=1.1, alpha=0.9, label="RtFftPlan (f32)")
-    ax_mag.plot(bins, q31_mag, color="#34D399", linewidth=1.0, alpha=0.85, label="Q31FftPlan (BFP-32)")
-    ax_mag.set_ylabel("Magnitude (dBFS)", color=TEXT, fontsize=10)
-    ax_mag.set_ylim(-210, 5)
-    ax_mag.set_title("Coherent Two-Tone Spectrum (N=2048, -1 dBFS @ k=137 & -60 dBFS @ k=409)", color=TEXT, fontsize=11)
-    ax_mag.legend(loc="upper right", frameon=False, labelcolor=TEXT, fontsize=9)
+def fig_f64(rows, out_dir: Path) -> None:
+    cpus = platforms(rows, "cfft_pow2")
+    if not cpus:
+        return
+    fig, axes = plt.subplots(len(cpus), 2, figsize=(17, 4.6 * len(cpus) + 1), squeeze=False)
+    for (rax, cax), cpu in zip(axes, cpus):
+        for ax, kind, label in ((rax, "rfft_pow2", "RFFT"), (cax, "cfft_pow2", "CFFT")):
+            data = series(rows, cpu, kind, "f64")
+            line_panel(ax, data, "median_ns", band=True)
+            pow2_axis(ax, sorted({r["n"] for v in data.values() for r in v}))
+            ax.set_yscale("log")
+            ax.set_title(f"{cpu}  f64 {label}  [{evidence(rows, cpu)}]", loc="left")
+        rax.set_ylabel("roundtrip latency (ns)")
+    for ax in axes[-1]:
+        ax.set_xlabel("N")
+    fig.suptitle("f64 roundtrip latency, CFFT up to N = 65536 (Four-Step region >= 32768)",
+                 y=1.03, fontsize=17)
+    fig.tight_layout()
+    finish(fig, out_dir, "02_f64_and_fourstep", handles_from=axes.flat)
 
-    ax_err.plot(bins, f32_err, color="#38BDF8", linewidth=1.0, alpha=0.9, label="f32 error vs f64 DFT oracle")
-    ax_err.plot(bins, q31_err, color="#34D399", linewidth=1.0, alpha=0.9, label="Q1.31 BFP-32 error vs f64 DFT oracle")
-    ax_err.axhline(-120.0, color="#F43F5E", linestyle="--", linewidth=0.9, label="-120 dBFS contract floor")
-    ax_err.set_xlabel("Frequency Bin k (0..=N/2)", color=TEXT, fontsize=10)
-    ax_err.set_ylabel("Residual Error (dBFS)", color=TEXT, fontsize=10)
-    ax_err.set_ylim(-215, -100)
-    ax_err.legend(loc="upper right", frameon=False, labelcolor=TEXT, fontsize=9)
 
-    fig.suptitle("rtfft-rs Spectral Precision & Quantization Noise Floor", color=TEXT, fontsize=13, fontweight="bold", y=0.98)
-    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.95))
+def bar_panel(ax, data, xlabels_fmt) -> None:
+    fams = [f for f in SERIES if f in data]
+    ns = sorted({r["n"] for v in data.values() for r in v})
+    width = 0.8 / max(len(fams), 1)
+    for i, fam in enumerate(fams):
+        by_n = {r["n"]: r for r in data[fam]}
+        xs = [j + (i - (len(fams) - 1) / 2) * width for j, n in enumerate(ns) if n in by_n]
+        ys = [by_n[n]["median_ns"] / 1e3 for n in ns if n in by_n]
+        ax.bar(xs, ys, width * 0.9, color=SERIES[fam][0], label=fam, edgecolor=SURFACE,
+               linewidth=1.0)
+    ax.set_xticks(range(len(ns)))
+    ax.set_xticklabels([xlabels_fmt(n) for n in ns])
+    ax.set_yscale("log")
+    ax.grid(True, axis="y", linestyle="--")
 
-    for ext in ("png", "svg"):
-        fig.savefig(out_dir / f"bench_noise_floor.{ext}", dpi=300, facecolor=BG)
-    plt.close(fig)
+
+def fig_arbitrary(rows, out_dir: Path) -> None:
+    cpus = platforms(rows, "mixed_radix")
+    if not cpus:
+        return
+    fig, axes = plt.subplots(len(cpus), 3, figsize=(20, 4.6 * len(cpus) + 1), squeeze=False)
+    side = lambda n: f"{int(round(n ** 0.5))}x{int(round(n ** 0.5))}"  # noqa: E731
+    for row, cpu in zip(axes, cpus):
+        for ax, kind, fmt, title in ((row[0], "mixed_radix", lambda n: str(int(n)), "mixed radix"),
+                                     (row[1], "bluestein_prime", lambda n: str(int(n)), "Bluestein (prime N)"),
+                                     (row[2], "fft_2d", side, "2D C2C (Normal)")):
+            bar_panel(ax, series(rows, cpu, kind, "f32"), fmt)
+            ax.set_title(f"{cpu}  f32 {title}", loc="left", fontsize=13)
+        row[0].set_ylabel("roundtrip latency (us, median)")
+    fig.suptitle("Arbitrary-N and 2D f32 roundtrip latency (lower is better)", y=1.03, fontsize=17)
+    fig.tight_layout()
+    finish(fig, out_dir, "03_arbitrary_n_and_2d", handles_from=axes.flat)
+
+
+def fig_spectrum(spec, out_dir: Path) -> None:
+    if not spec:
+        return
+    fig, (top, bot) = plt.subplots(2, 1, figsize=(16, 10), sharex=True)
+    x = [r["freq_norm"] for r in spec]
+    top.plot(x, [r["f64_mag_dbfs"] for r in spec], color=SERIES["rtfft"][0], linewidth=1.5)
+    top.set_ylabel("magnitude (dBFS)")
+    top.set_title("Coherent two-tone input: -1 dBFS @ k = 137, -60 dBFS @ k = 409 (N = 2048, f64)",
+                  loc="left")
+    top.set_ylim(-420, 10)
+    fmts = (("f64", "f64 (RtFftF64Plan)", "#338ced"), ("q31", "Q1.31 BFP-32", "#e76624"),
+            ("f32", "f32 (RtFftPlan)", "#00a888"), ("q15", "Q1.15 BFP-16", "#d28e05"))
+    for key, label, color in fmts:
+        ys = [r[f"{key}_err_dbfs"] for r in spec]
+        med = sorted(ys)[len(ys) // 2]
+        bot.plot(x, ys, color=color, linewidth=1.0, alpha=0.9, label=label)
+        bot.text(0.502, med, f" {label}: median {abnt(med, 1)} dBFS", color=TEXT, va="center",
+                 fontsize=12)
+    bot.set_ylabel("|X - X_ref| (dBFS)")
+    bot.set_xlabel("normalized frequency (cycles/sample)")
+    bot.set_title("Residual vs f64 Neumaier DFT oracle of each format's own quantized input",
+                  loc="left")
+    bot.set_xlim(0, 0.65)
+    for ax in (top, bot):
+        ax.grid(True, linestyle="--")
+    fig.tight_layout()
+    finish(fig, out_dir, "04_spectral_noise_floor")
+
+
+def fig_esp32(rows, meta, out_dir: Path) -> None:
+    esp = [r for r in rows if r["arch"] == "riscv32"]
+    if not esp:
+        return
+    esp.sort(key=lambda r: (r["kind"], r["engine"], r["n"]))
+    labels, med, lo, hi = [], [], [], []
+    for r in esp:
+        n = int(r["n"])
+        size = f"{int(round(n ** 0.5))}x{int(round(n ** 0.5))}" if r["kind"] == "fft_2d" else str(n)
+        labels.append(f"{r['engine']}  N={size}")
+        med.append(r["median_ns"] / 1e3)
+        lo.append((r["median_ns"] - r["min_ns"]) / 1e3)
+        hi.append((r["p95_ns"] - r["median_ns"]) / 1e3)
+    fig, ax = plt.subplots(figsize=(16, 0.55 * len(esp) + 2.5))
+    ys = range(len(esp))
+    colors = ["#e76624" if m > BUDGET_US else "#338ced" for m in med]
+    ax.barh(ys, med, xerr=[lo, hi], color=colors, edgecolor=SURFACE, height=0.7,
+            error_kw={"ecolor": MUTED, "capsize": 3})
+    for y, m in zip(ys, med):
+        ax.text(m * 1.08, y, f"{abnt(m, 1)} us", va="center", color=TEXT, fontsize=11)
+    ax.axvline(BUDGET_US, color="#eb6263", linestyle="--", linewidth=2)
+    ax.text(BUDGET_US * 1.04, len(esp) - 0.4, f"budget 48 kHz / 64 = {abnt(BUDGET_US, 1)} us",
+            color=TEXT, fontsize=12, va="top")
+    ax.set_yticks(list(ys))
+    ax.set_yticklabels(labels)
+    ax.invert_yaxis()
+    ax.set_xscale("log")
+    ax.set_xlabel("roundtrip latency (us), median, whiskers = min..p95; orange = over budget")
+    ax.grid(True, axis="x", linestyle="--")
+    note = (f"stack peak: {meta.get('stack_peak_bytes', 'not measured')} B | "
+            f"soft-float calls in image: {meta.get('soft_float_calls', 'not measured')} | "
+            f"timer: {meta.get('cycle_counter', 'n/a')} @ {meta.get('cpu_mhz', '160')} MHz")
+    ax.set_title(f"ESP32-C6 RV32IMAC, fixed-point roundtrip [{esp[0]['evidence_status']}]\n{note}",
+                 loc="left")
+    fig.tight_layout()
+    finish(fig, out_dir, "05_esp32c6_embedded")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Plot rtfft-bench CSV outputs.")
-    parser.add_argument("--bench", type=Path, required=True, help="Path to bench_results.csv")
-    parser.add_argument("--spectrum", type=Path, default=None, help="Optional path to spectrum_noise_floor.csv")
-    parser.add_argument("--out-dir", type=Path, default=Path("target/plots"), help="Output directory for PNG/SVG")
-    args = parser.parse_args()
-
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    plot_bench(args.bench, args.out_dir)
-    if args.spectrum is not None and args.spectrum.exists():
-        plot_spectrum(args.spectrum, args.out_dir)
-    print(f"Generated plots in {args.out_dir}")
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--csv-dir", type=Path, default=Path("docs/benchmarks/csv"))
+    p.add_argument("--out-dir", type=Path, default=Path("target/plots"))
+    p.add_argument("--l1d", action="append", default=[], metavar="CPU=KIB",
+                   help="L1d size for a CPU label (repeatable), e.g. for CI runners")
+    a = p.parse_args()
+    l1d = dict(L1D_KIB)
+    for item in a.l1d:
+        cpu, kib = item.rsplit("=", 1)
+        l1d[cpu] = int(kib)
+    a.out_dir.mkdir(parents=True, exist_ok=True)
+    setup_style()
+    rows, spectrum, meta = load(a.csv_dir)
+    fig_rfft_f32(rows, a.out_dir, l1d)
+    fig_f64(rows, a.out_dir)
+    fig_arbitrary(rows, a.out_dir)
+    fig_spectrum(spectrum, a.out_dir)
+    fig_esp32(rows, meta, a.out_dir)
 
 
 if __name__ == "__main__":
+    assert abnt(2.25, 1) == "2.2" and abnt(2.35, 1) == "2.4" and abnt(-0.5, 0) == "-0"
     main()

@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+# SPDX-License-Identifier: MPL-2.0
+
+# Unified roundtrip benchmark suite (rtfft vs PFFFT vs KFR vs Rust crates) on GitHub-hosted
+# x86-64 runners. Each matrix job may land on a different CPU (AMD EPYC Zen 3/4/5, Intel Xeon
+# with AVX-512); the job prints lscpu and labels its CSV rows with the runner's model name.
+# PFFFT and KFR (GPLv2+) are fetched at pinned commits into $RUNNER_TEMP and built standalone
+# (scripts/run_native_bench.sh); only CSVs and figures are uploaded.
+name: Bench artifacts
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/bench-artifacts.yml
+      - crates/rtfft-bench/**
+      - scripts/run_native_bench.sh
+      - scripts/plot_bench.py
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: Bench suite (run ${{ matrix.run }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Toolchain (clang, ninja, matplotlib)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang ninja-build python3-matplotlib
+          clang --version | head -1
+      - name: CPU identity
+        id: cpu
+        run: |
+          lscpu
+          model=$(lscpu | sed -n 's/^Model name:[[:space:]]*//p' | head -1 | tr ',' ';')
+          l1d=$(lscpu -C=NAME,ONE-SIZE --bytes | awk '$1=="L1d"{print $2/1024; exit}')
+          flags=$(grep -m1 '^flags' /proc/cpuinfo)
+          isa=AVX2; case "$flags" in *avx512f*) isa=AVX-512 ;; esac
+          echo "label=$model (CI)" >> "$GITHUB_OUTPUT"
+          echo "l1d=${l1d:-32}" >> "$GITHUB_OUTPUT"
+          echo "isa=$isa" >> "$GITHUB_OUTPUT"
+          echo "### $model, L1d ${l1d} KiB, $isa" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run suite (Rust auto/auto_tuned/avx2_wide/avx512, PFFFT, KFR; -O3 -march=native)
+        env:
+          TMPDIR: ${{ runner.temp }}
+          CPU_LABEL: ${{ steps.cpu.outputs.label }}
+          RUN: ${{ matrix.run }}
+        run: |
+          mkdir -p bench-out
+          scripts/run_native_bench.sh --out "bench-out/ci_run${RUN}.csv" \
+            --cpu "$CPU_LABEL" --evidence CI_VERIFIED --rounds 21 \
+            --pin "taskset -c 1" --spectrum bench-out/spectrum_noise_floor.csv
+      - name: Figures (PNG 300 DPI + SVG)
+        env:
+          CPU_LABEL: ${{ steps.cpu.outputs.label }}
+          L1D: ${{ steps.cpu.outputs.l1d }}
+        run: |
+          python3 scripts/plot_bench.py --csv-dir bench-out --out-dir bench-out/plots \
+            --l1d "${CPU_LABEL}=${L1D}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-run-${{ matrix.run }}-${{ steps.cpu.outputs.isa }}
+          path: bench-out/
+          if-no-files-found: error

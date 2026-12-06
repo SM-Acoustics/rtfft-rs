@@ -12,6 +12,9 @@ path = [
     "**/.gitignore",
     "**/Cargo.lock",
     "docs/benchmarks/*.txt",
+    "docs/benchmarks/csv/*.csv",
+    "docs/benchmarks/plots/*.png",
+    "docs/benchmarks/plots/*.svg",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Salatiel Mangabeira Barbosa (SM Acoustics)"
