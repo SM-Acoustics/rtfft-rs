@@ -24,6 +24,8 @@ path = "src/lib.rs"
 
 [features]
 default = ["f32"]
+# Enables optional ergonomic heap-owning plan wrappers (e.g. `OwnedBluestein*`). Core plans remain 100% no_alloc.
+alloc = []
 # Enables the f32 SIMD/scalar FFT engine (`RtFft` / `RtFftPlan` / `CfftF32Plan`) powered by `fearless_simd`.
 f32 = ["dep:fearless_simd", "dep:fearless_simd_macros"]
 # Enables the f64 SIMD/scalar FFT engines (`CfftF64Plan` / `RtFftF64Plan`) powered by `fearless_simd`.
