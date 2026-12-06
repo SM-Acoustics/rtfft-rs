@@ -18,7 +18,7 @@
 //! ## Zero-Extra-RAM Two-Half Representation
 //! Every `M`-point complex buffer (`2 * M` floats = `M / W` packets) is passed as `(lo, hi)` of
 //! length `M` floats each (complex `0..M/2` and `M/2..M` for every `W`). Both `scratch[..2*M]`
-//! and `(spec_re[..M], spec_im[..M])` share this representation (`scratch_len_f32 == N`).
+//! and `(spec_re[..M], spec_im[..M])` share this representation (`scratch_len == N`).
 //!
 //! ## Packed Radix-4 Twiddle ROM (`TW_R4_PKT`)
 //! Under the default ROM profile (`not(feature = "compact-fft-rom")`), `W^1`, `W^2` (including
@@ -30,8 +30,6 @@
 //! twiddle vector), so AoSoA-8 adds **0 B** of ROM. Under `compact-fft-rom` both widths
 //! synthesize `W^2` / `W^3` from the `16,388 B` quarter-wave table.
 
-#[cfg(all(test, feature = "std", target_arch = "x86_64"))]
-mod ab_bench;
 mod lane4;
 mod lane8;
 mod pass0;
@@ -41,7 +39,7 @@ mod stage;
 mod tests;
 mod vec;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "__internal_bench"))]
 use fearless_simd::f32x8;
 use fearless_simd::{Simd, f32x4};
 use pass0::{
@@ -171,8 +169,8 @@ pub(crate) fn rfft_inverse_aosoa4<S: Simd>(
     rfft_inverse_aosoa::<S, f32x4<S>, 4>(simd, spec_re, spec_im, time_out, scratch, m);
 }
 
-/// AoSoA-8 forward real FFT (`f32x8`); test-only until it wins on hardware (see module docs).
-#[cfg(test)]
+/// AoSoA-8 forward real FFT (`f32x8`); bench/oracle only until it wins on hardware.
+#[cfg(any(test, feature = "__internal_bench"))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_forward_aosoa8<S: Simd>(
     simd: S,
@@ -182,8 +180,6 @@ pub(crate) fn rfft_forward_aosoa8<S: Simd>(
     scratch: &mut [f32],
     m: usize,
 ) {
-    // shortcut: N = 64 (M = 32) R8 pass-0 streams hold 4 complex < W = 8 lanes, so it runs the
-    // W = 4 kernel at 128-bit; add a split-width R8 pass 0 if N = 64 matters on AVX2.
     if m < 64 {
         rfft_forward_aosoa4(simd, time_in, spec_re, spec_im, scratch, m);
     } else {
@@ -191,8 +187,8 @@ pub(crate) fn rfft_forward_aosoa8<S: Simd>(
     }
 }
 
-/// AoSoA-8 normalized inverse real FFT (`f32x8`); test-only (see `rfft_forward_aosoa8`).
-#[cfg(test)]
+/// AoSoA-8 normalized inverse real FFT (`f32x8`); bench/oracle only (see `rfft_forward_aosoa8`).
+#[cfg(any(test, feature = "__internal_bench"))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_inverse_aosoa8<S: Simd>(
     simd: S,
@@ -202,7 +198,6 @@ pub(crate) fn rfft_inverse_aosoa8<S: Simd>(
     scratch: &mut [f32],
     m: usize,
 ) {
-    // shortcut: see `rfft_forward_aosoa8` (N = 64 runs AoSoA-4).
     if m < 64 {
         rfft_inverse_aosoa4(simd, spec_re, spec_im, time_out, scratch, m);
     } else {

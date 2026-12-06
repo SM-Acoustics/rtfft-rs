@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Standalone real FFT benchmark for `rtfft` (`SimdFft` across available SIMD backends, plus
-//! `MicroFft` when `--features microfft-fallback` is enabled).
+//! Standalone real FFT benchmark for `rtfft` (`RtFft` / `RtFftPlan` across available SIMD backends,
+//! plus `MicroFft` when `--features microfft-fallback` is enabled).
 //!
 //! Run with:
 //! `cargo bench --features std`
@@ -11,7 +11,7 @@
 
 #[cfg(feature = "microfft-fallback")]
 use rtfft::MicroFft;
-use rtfft::{FftBackend, FftSize, SimdBackend, SimdFft};
+use rtfft::{Backend, FftEngine, FftSize, RtFft};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -43,14 +43,14 @@ fn median_ns<F: FnMut()>(mut f: F, reps: usize, warmup: usize, iters: usize) -> 
     times[iters / 2]
 }
 
-fn bench_backend<F: FftBackend>(label: &str, fft: &F, size: FftSize) -> f64 {
+fn bench_engine<E: FftEngine>(label: &str, fft: &E, size: FftSize) -> f64 {
     let n = size.len();
-    let bins = size.spectrum_bins();
+    let bins = size.bins();
     let x = make_signal(n, 42 + n as u64);
     let mut re = vec![0.0f32; bins];
     let mut im = vec![0.0f32; bins];
     let mut out = vec![0.0f32; n];
-    let mut scratch = vec![0.0f32; fft.scratch_len_f32(size)];
+    let mut scratch = vec![0.0f32; fft.scratch_len(size)];
 
     let reps = if n <= 512 {
         32usize
@@ -64,7 +64,7 @@ fn bench_backend<F: FftBackend>(label: &str, fft: &F, size: FftSize) -> f64 {
 
     let fwd_ns = median_ns(
         || {
-            fft.rfft_forward(size, black_box(&x), &mut re, &mut im, &mut scratch)
+            fft.forward(size, black_box(&x), &mut re, &mut im, &mut scratch)
                 .unwrap();
             black_box(&re);
         },
@@ -74,7 +74,7 @@ fn bench_backend<F: FftBackend>(label: &str, fft: &F, size: FftSize) -> f64 {
     );
     let inv_ns = median_ns(
         || {
-            fft.rfft_inverse(size, black_box(&re), black_box(&im), &mut out, &mut scratch)
+            fft.inverse(size, black_box(&re), black_box(&im), &mut out, &mut scratch)
                 .unwrap();
             black_box(&out);
         },
@@ -91,24 +91,21 @@ fn bench_backend<F: FftBackend>(label: &str, fft: &F, size: FftSize) -> f64 {
 }
 
 fn main() {
-    let best = SimdBackend::detect();
-    let simd_best = SimdFft::new(best);
-    let simd_scalar = SimdFft::new(SimdBackend::scalar());
+    let best = Backend::auto();
+    let rt_best = RtFft::with_backend(best);
+    let rt_scalar = RtFft::scalar();
 
     println!("rtfft standalone benchmark (best backend: {})", best.name());
-    println!(
-        "Twiddle ROM footprint: {} bytes",
-        SimdFft::rom_table_bytes()
-    );
+    println!("Twiddle ROM footprint: {} bytes", RtFft::rom_bytes());
     println!(
         "{:<28} {:<6} {:>9} {:>9} {:>9}",
-        "Backend", "N", "RFFT(ns)", "IFFT(ns)", "Total(ns)"
+        "Engine", "N", "RFFT(ns)", "IFFT(ns)", "Total(ns)"
     );
     for size in FftSize::ALL {
         #[cfg(feature = "microfft-fallback")]
-        bench_backend("MicroFft (opt-in scalar)", &MicroFft::new(), size);
-        bench_backend("SimdFft (scalar)", &simd_scalar, size);
-        bench_backend("SimdFft (best)", &simd_best, size);
+        bench_engine("MicroFft (opt-in scalar)", &MicroFft::new(), size);
+        bench_engine("RtFft (scalar)", &rt_scalar, size);
+        bench_engine("RtFft (best)", &rt_best, size);
         println!();
     }
 }
