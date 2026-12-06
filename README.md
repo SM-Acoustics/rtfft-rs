@@ -58,25 +58,23 @@ Full methodology, convolver results (`UniformConvolver`, `HybridConvolver`, `Non
 
 ---
 
-## Usage
+## Quick Start
 
 ```rust
-use rtfft::{FftBackend, FftSize, SimdBackend, SimdFft};
+use rtfft::{FftSize, RtFftPlan};
 
-// Call once at setup (`detect_or_baseline()` uses runtime detection under `std`
-// and falls back to `SimdBackend::baseline()` on `#![no_std]` targets).
-let backend = SimdBackend::detect_or_baseline();
-let fft = SimdFft::new(backend);
+// Call once at setup (`Backend::auto()` uses runtime detection under `std`
+// and falls back to compile-time `Backend::baseline()` on `#![no_std]`).
+let plan = RtFftPlan::new(FftSize::N256);
 
-let size = FftSize::N256;
 let input = [0.5f32; 256];
-let mut spec_re = [0.0f32; 129]; // N / 2 + 1
-let mut spec_im = [0.0f32; 129];
+let mut spec_re = [0.0f32; FftSize::N256.bins()];        // N / 2 + 1 = 129
+let mut spec_im = [0.0f32; FftSize::N256.bins()];
 let mut output = [0.0f32; 256];
-let mut scratch = [0.0f32; 256]; // fft.scratch_len_f32(size) == N
+let mut scratch = [0.0f32; FftSize::N256.scratch_len()]; // N = 256
 
-fft.rfft_forward(size, &input, &mut spec_re, &mut spec_im, &mut scratch)?;
-fft.rfft_inverse(size, &spec_re, &spec_im, &mut output, &mut scratch)?;
+plan.forward(&input, &mut spec_re, &mut spec_im, &mut scratch)?;
+plan.inverse(&spec_re, &spec_im, &mut output, &mut scratch)?;
 # Ok::<(), rtfft::FftError>(())
 ```
 
@@ -84,9 +82,9 @@ fft.rfft_inverse(size, &spec_re, &spec_im, &mut output, &mut scratch)?;
 
 | Feature | Default | Description |
 |---|---:|---|
-| `std` | No | Enables `SimdBackend::detect()` runtime CPU feature detection (`fearless_simd/std`). |
+| `std` | No | Enables runtime CPU feature detection in `Backend::auto()` (`fearless_simd/std`). |
 | `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave twiddle table instead of the default `163,616 B` ROM (per-stage tables + packed `TW_R4_PKT`). |
-| `microfft-fallback` | No | Opt-in scalar `MicroFft` backend (`microfft 0.6.0`). |
+| `microfft-fallback` | No | Opt-in scalar `MicroFft` engine (`microfft 0.6.0`). |
 
 ## License
 

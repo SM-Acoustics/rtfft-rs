@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Error types returned by [`crate::SimdFft`], [`crate::FftBackend`], and [`crate::SimdBackend`].
+//! Error types returned by [`crate::RtFftPlan`], [`crate::RtFft`], [`crate::FftEngine`], and
+//! [`crate::Backend`].
 
 use core::fmt;
 
@@ -9,55 +10,55 @@ use core::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FftError {
     /// Requested FFT length is not one of the supported power-of-two sizes (`N64..=N16384`).
-    UnsupportedFftSize {
+    UnsupportedSize {
         /// Unsupported FFT length passed by the caller.
-        fft_size: usize,
+        size: usize,
     },
     /// Requested explicit SIMD backend is unavailable on the current host.
     BackendUnavailable,
     /// Input or output slice length does not match the transform size or spectrum bin count.
-    MismatchedBufferLength {
+    BufferLenMismatch {
         /// Minimum or exact required slice length.
         expected: usize,
         /// Actual slice length provided.
         actual: usize,
     },
-    /// Caller-provided scratch buffer is smaller than [`crate::FftBackend::scratch_len_f32`].
-    WorkspaceTooSmall {
+    /// Caller-provided scratch buffer is smaller than the required transform workspace.
+    ScratchTooSmall {
         /// Minimum required length in `f32` elements.
         required: usize,
         /// Actual slice length provided.
         provided: usize,
     },
     /// Invalid staged FFT step index or transition.
-    InvalidStateTransition,
+    InvalidStep,
 }
 
 impl fmt::Display for FftError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnsupportedFftSize { fft_size } => {
+            Self::UnsupportedSize { size } => {
                 write!(
                     f,
-                    "unsupported FFT size {fft_size} (expected power of two in 64..=16384)"
+                    "unsupported FFT size {size} (expected power of two in 64..=16384)"
                 )
             }
             Self::BackendUnavailable => {
                 write!(f, "requested SIMD backend is unavailable on this host")
             }
-            Self::MismatchedBufferLength { expected, actual } => {
+            Self::BufferLenMismatch { expected, actual } => {
                 write!(
                     f,
                     "mismatched buffer length: expected {expected}, got {actual}"
                 )
             }
-            Self::WorkspaceTooSmall { required, provided } => {
+            Self::ScratchTooSmall { required, provided } => {
                 write!(
                     f,
-                    "scratch workspace too small: required {required} f32s, got {provided}"
+                    "scratch buffer too small: required {required} f32s, got {provided}"
                 )
             }
-            Self::InvalidStateTransition => {
+            Self::InvalidStep => {
                 write!(f, "invalid staged FFT step")
             }
         }

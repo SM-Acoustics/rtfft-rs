@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Precomputed `f64`-derived twiddle ROMs for `SimdFft`, rounded to `f32` under
+//! Precomputed `f64`-derived twiddle ROMs for `RtFft`, rounded to `f32` under
 //! round-to-nearest-even (IEEE Std 754-1985 §4.1 and §5.3; see `build.rs`).
 //!
 //! Two ROM profiles are supported:

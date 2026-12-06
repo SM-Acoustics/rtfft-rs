@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Pure scalar Stockham Radix-4 / Radix-8 real FFT engine
-//! (`SimdBackend::scalar()`, `Level::Fallback`, and FPU microcontrollers).
+//! (`Backend::scalar()`, `Level::Fallback`, and FPU microcontrollers).
 
 mod pass0;
 mod real;

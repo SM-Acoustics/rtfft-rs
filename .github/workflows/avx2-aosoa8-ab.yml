@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # AoSoA-4 + FMA vs AoSoA-8, both at the AVX2 level, on GitHub-hosted x86-64 runners (issue #4).
-# Each matrix job may land on a different CPU; the test prints the model.
+# Each matrix job may land on a different CPU; the binary prints the model.
 name: AVX2 AoSoA-8 A/B
 
 on:
@@ -26,4 +26,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: lscpu
-      - run: cargo test --release --features std --lib aosoa8_vs_aosoa4_avx2 -- --ignored --nocapture
+      - run: cargo run --release -p rtfft-bench --bin aosoa8_ab

@@ -148,7 +148,7 @@ AVX2 / SSE4.2 rows (aligned builds, code untouched): `-1.3..+1.5%` for `N >= 128
 `Level::Avx2` (even on AVX-512 hosts), rotates the variant order every round and reports the
 **minimum over 21 rounds** of `fwd + inv` (median of 31 batches per cell). GitHub-hosted runs:
 `.github/workflows/avx2-aosoa8-ab.yml` (3 `ubuntu-latest` jobs per run, CPU printed by the test);
-Zen 1: `aosoa8_ab.py` on `SalatielPC` (CPU 2). Cells: AoSoA-8 vs AoSoA-4 + FMA (negative = AoSoA-8 faster).
+Zen 1: `aosoa8_ab.py` on `AMD Ryzen 3 PRO 2300U (Zen 1, Windows 11)` (CPU 2). Cells: AoSoA-8 vs AoSoA-4 + FMA (negative = AoSoA-8 faster).
 `N = 64` runs the AoSoA-4 kernel in both columns (AoSoA-8 shortcut), so it shows the noise floor.
 
 | N | Zen 1 2300U (`Avx2`) | EPYC 7763 Zen 3 (`Avx2`) | EPYC 9V74 Zen 4 | EPYC 9V45 Zen 5 | Xeon 6975P-C | Xeon 8573C |

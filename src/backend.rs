@@ -7,16 +7,33 @@
 use crate::error::FftError;
 use fearless_simd::Level;
 
-/// Pre-validated SIMD backend selection passed to [`crate::SimdFft::new`].
+/// Pre-validated SIMD backend selection passed to [`crate::RtFftPlan::with_backend`] or
+/// [`crate::RtFft::with_backend`].
 ///
-/// Selection happens strictly at initialization time — never inside the real-time callback.
+/// Selection happens strictly at initialization time — never inside a real-time callback.
 #[derive(Clone, Copy, Debug)]
-pub struct SimdBackend {
+pub struct Backend {
     level: Level,
     scalar_override: bool,
 }
 
-impl SimdBackend {
+impl Backend {
+    /// Selects the fastest SIMD backend available via runtime CPU detection (`std` or `wasm32`),
+    /// falling back to [`Self::baseline()`] on pure `#![no_std]` targets.
+    ///
+    /// Call once at setup — never inside a real-time audio callback.
+    #[must_use]
+    #[inline]
+    pub fn auto() -> Self {
+        match Level::try_detect() {
+            Some(level) => Self {
+                level,
+                scalar_override: false,
+            },
+            None => Self::baseline(),
+        }
+    }
+
     /// Forces the pure scalar reference kernel (no SIMD dispatch).
     #[must_use]
     #[inline]
@@ -27,7 +44,7 @@ impl SimdBackend {
         }
     }
 
-    /// Uses the compile-time target baseline (`Level::baseline()`), always available in `no_std`.
+    /// Uses the compile-time target baseline (`Level::baseline()`), always available in `#![no_std]`.
     #[must_use]
     #[inline]
     pub const fn baseline() -> Self {
@@ -37,7 +54,7 @@ impl SimdBackend {
         }
     }
 
-    /// Uses a caller-supplied `fearless_simd::Level` (e.g. detected externally on `no_std`).
+    /// Uses a caller-supplied `fearless_simd::Level` (e.g. detected externally on `#![no_std]`).
     #[must_use]
     #[inline]
     pub const fn from_level(level: Level) -> Self {
@@ -47,39 +64,12 @@ impl SimdBackend {
         }
     }
 
-    /// Performs one-time runtime CPU feature detection via `fearless_simd::Level::new()`.
-    ///
-    /// Available when the `std` feature is enabled (or on `wasm32`). Call once at setup,
-    /// never inside the real-time audio callback.
-    #[cfg(any(feature = "std", target_arch = "wasm32"))]
-    #[must_use]
-    #[inline]
-    pub fn detect() -> Self {
-        Self {
-            level: Level::new(),
-            scalar_override: false,
-        }
-    }
-
-    /// Attempts runtime detection, falling back to [`Self::baseline()`] on `no_std` targets.
-    #[must_use]
-    #[inline]
-    pub fn detect_or_baseline() -> Self {
-        match Level::try_detect() {
-            Some(level) => Self {
-                level,
-                scalar_override: false,
-            },
-            None => Self::baseline(),
-        }
-    }
-
     /// Selects SSE2 explicitly on x86/x86-64 if available (`std` runtime detection, or compile-time
-    /// baseline under `no_std`).
+    /// baseline under `#![no_std]`).
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[inline]
     pub fn try_sse2() -> Result<Self, FftError> {
-        let lvl = Self::detect_or_baseline().level;
+        let lvl = Self::auto().level;
         match lvl.as_sse2() {
             Some(tok) => Ok(Self::from_level(Level::Sse2(tok))),
             None => Err(FftError::BackendUnavailable),
@@ -87,11 +77,11 @@ impl SimdBackend {
     }
 
     /// Selects SSE4.2 (x86-64-v2) explicitly if available (`std` runtime detection, or compile-time
-    /// baseline under `no_std`).
+    /// baseline under `#![no_std]`).
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[inline]
     pub fn try_sse4_2() -> Result<Self, FftError> {
-        let lvl = Self::detect_or_baseline().level;
+        let lvl = Self::auto().level;
         match lvl.as_sse4_2() {
             Some(tok) => Ok(Self::from_level(Level::Sse4_2(tok))),
             None => Err(FftError::BackendUnavailable),
@@ -99,11 +89,11 @@ impl SimdBackend {
     }
 
     /// Selects AVX2 + FMA (x86-64-v3) explicitly if available (`std` runtime detection, or
-    /// compile-time baseline under `no_std`).
+    /// compile-time baseline under `#![no_std]`).
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[inline]
     pub fn try_avx2() -> Result<Self, FftError> {
-        let lvl = Self::detect_or_baseline().level;
+        let lvl = Self::auto().level;
         match lvl.as_avx2() {
             Some(tok) => Ok(Self::from_level(Level::Avx2(tok))),
             None => Err(FftError::BackendUnavailable),
@@ -111,11 +101,11 @@ impl SimdBackend {
     }
 
     /// Selects AVX-512 (Ice Lake+) explicitly if available (`std` runtime detection, or
-    /// compile-time baseline under `no_std`).
+    /// compile-time baseline under `#![no_std]`).
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     #[inline]
     pub fn try_avx512() -> Result<Self, FftError> {
-        let lvl = Self::detect_or_baseline().level;
+        let lvl = Self::auto().level;
         match lvl.as_avx512() {
             Some(tok) => Ok(Self::from_level(Level::Avx512(tok))),
             None => Err(FftError::BackendUnavailable),
@@ -133,7 +123,7 @@ impl SimdBackend {
     /// (neither explicit scalar override nor `fearless_simd::Fallback`).
     #[must_use]
     #[inline]
-    pub fn is_simd_active(&self) -> bool {
+    pub fn is_simd(&self) -> bool {
         !self.scalar_override && !self.level.is_fallback()
     }
 
