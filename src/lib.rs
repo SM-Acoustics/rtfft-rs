@@ -45,6 +45,7 @@ pub mod f64_fft;
 pub mod fft;
 #[cfg(any(feature = "q31", feature = "q15"))]
 mod fixed_round;
+pub mod mixed_radix;
 #[cfg(feature = "q15")]
 pub mod q15;
 #[cfg(feature = "q31")]
@@ -70,6 +71,15 @@ pub use fearless_simd::Level;
 #[cfg(feature = "f32")]
 pub use fft::FftEngine;
 pub use fft::FftSize;
+pub use mixed_radix::{MAX_MIXED_RADIX_SIZE, is_smooth_235};
+#[cfg(feature = "f32")]
+pub use mixed_radix::{MixedCfftF32Plan, MixedRfftF32Plan};
+#[cfg(feature = "f64")]
+pub use mixed_radix::{MixedCfftF64Plan, MixedRfftF64Plan};
+#[cfg(feature = "q15")]
+pub use mixed_radix::{Q15MixedCfftPlan, Q15MixedRfftPlan};
+#[cfg(feature = "q31")]
+pub use mixed_radix::{Q31MixedCfftPlan, Q31MixedRfftPlan};
 #[cfg(feature = "q15")]
 pub use q15::{Q15CfftPlan, Q15FftPlan, Q15StepState};
 #[cfg(feature = "q31")]

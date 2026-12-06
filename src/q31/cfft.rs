@@ -28,16 +28,22 @@ impl Words32 for SplitWords<'_> {
     #[inline(always)]
     fn ld(&self, i: usize) -> i32 {
         let n = self.re.len();
-        if i < n { self.re[i] } else { self.im[i - n] }
+        if i < n {
+            self.re.get(i).copied().unwrap_or(0)
+        } else {
+            self.im.get(i - n).copied().unwrap_or(0)
+        }
     }
 
     #[inline(always)]
     fn st(&mut self, i: usize, v: i32) {
         let n = self.re.len();
         if i < n {
-            self.re[i] = v;
-        } else {
-            self.im[i - n] = v;
+            if let Some(slot) = self.re.get_mut(i) {
+                *slot = v;
+            }
+        } else if let Some(slot) = self.im.get_mut(i - n) {
+            *slot = v;
         }
     }
 }

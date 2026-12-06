@@ -28,6 +28,7 @@ pub(super) fn twiddle_i32_full(idx: usize) -> (i32, i32) {
     const Q: usize = Q31_TW_QUARTER;
     const Q2: usize = 2 * Q;
     const Q3: usize = 3 * Q;
+    let idx = idx & (MAX_Q31_FFT_SIZE - 1);
     if idx < Q {
         (TWIDDLE_COS_Q31_2048[idx], TWIDDLE_COS_Q31_2048[Q - idx])
     } else if idx < Q2 {
