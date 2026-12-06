@@ -46,6 +46,8 @@ WORK=${TMPDIR:-/tmp}/rtfft-native
 CC=${CC:-clang}
 CXX=${CXX:-clang++}
 FLAGS="-O3 -march=native"
+LIBM=-lm
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) LIBM="" ;; esac # MSVC CRT has no libm
 GEN=()
 command -v ninja >/dev/null && GEN=(-G Ninja)
 mkdir -p "$WORK" "$(dirname "$OUT")"
@@ -87,7 +89,7 @@ cmake -S "$WORK/pffft" -B "$WORK/pffft/build" "${GEN[@]}" -DCMAKE_BUILD_TYPE=Rel
   -DPFFFT_USE_FFTPACK=OFF -DINSTALL_PFFFT=OFF > "$WORK/pffft_cmake.log"
 cmake --build "$WORK/pffft/build" --target PFFFT > "$WORK/pffft_build.log"
 $CC $FLAGS -std=c11 -I "$WORK/pffft/include" "$NATIVE/pffft_bench.c" \
-  "$(find "$WORK/pffft/build" -name 'libpffft.a' -o -name 'pffft.lib' | head -1)" -lm -o "$WORK/pffft_bench"
+  "$(find "$WORK/pffft/build" -name 'libpffft.a' -o -name 'pffft.lib' | head -1)" $LIBM -o "$WORK/pffft_bench"
 header=1; [ -s "$TMP_CSV" ] && header=0
 run pffft.log "$WORK/pffft_bench" --rounds "$ROUNDS" --cpu "$CPU" --evidence "$EVIDENCE" \
   --header "$header" >> "$TMP_CSV" || status=$?

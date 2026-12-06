@@ -120,6 +120,18 @@ fn main() {
         rounds: cli.rounds,
     };
     let mut failures = Vec::new();
+    let tuned = rtfft::Backend::auto_tuned();
+    eprintln!(
+        "backend auto: {}; auto_tuned: {} (avx2_wide = {}, i.e. {})",
+        rtfft::Backend::auto().name(),
+        tuned.name(),
+        tuned.is_avx2_wide(),
+        if tuned.is_avx2_wide() {
+            "AoSoA-8"
+        } else {
+            "AoSoA-4 or narrower"
+        }
+    );
 
     if let Some(path) = &cli.bench_csv {
         let mut csv = String::from(CSV_HEADER);
