@@ -13,11 +13,11 @@ Extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtco
 
 - **Pure Safe `#![no_std]` Rust**: `#![forbid(unsafe_code)]`, zero heap allocations (`alloc` is never linked — not even during setup), `const`-constructible static plans (`RtFftPlan::baseline`, `Q31FftPlan::new`, `Q15FftPlan::new`), and caller-owned scratch.
 - **Auto-Sort Stockham Radix-4 / Radix-8 AoSoA `f32` Engine (`f32`, default)**: `N/2`-point split-complex (`SoA`) kernel with `f64`-derived IEEE-754 RNE twiddle ROM (`163,616 B` default 64-byte-aligned ROM = `65,504 B` per-stage `W^1` + `98,112 B` packed Radix-4 `TW_R4_PKT`; or `16,388 B` single quarter-wave table via `--features compact-fft-rom`).
-- **FPU-Free Q1.31 BFP-32 (`q31`) & Q1.15 BFP-16 (`q15`) Engines**: With `--no-default-features --features q31` (or `q15`), `rtfft` has **zero external dependencies**, compiles **zero `fearless_simd` / `libm` / `f32` / soft-float symbols**, and uses only a `2,052 B` (Q1.31) or `1,026 B` (Q1.15) quarter-wave twiddle ROM (`N = 64 ..= 2048`). `q31` delivers `> 155 dB` forward SNR at `0 dBFS`, `> 140 dB` roundtrip SNR, `< 1e-8` Parseval error, and full precision at `-60 dBFS`.
+- **FPU-Free Q1.31 BFP-32 (`q31`) & Q1.15 BFP-16 (`q15`) Engines**: With `--no-default-features --features q31` (or `q15`), `rtfft` has **zero external dependencies**, compiles **zero `fearless_simd` / `libm` / `f32` / soft-float symbols**, and uses only a `2,052 B` (Q1.31) or `1,026 B` (Q1.15) quarter-wave twiddle ROM (`N = 64 ..= 2048`). `q31` uses a Radix-4 BFP-32 kernel (`1.19×–1.55×` faster than Radix-2 with `0 B` extra ROM), delivering `160.7–164.2 dB` forward SNR at `0 dBFS`, `157.0–162.9 dB` roundtrip SNR, `< 1e-8` Parseval error, and full precision at `-60 dBFS`.
 - **Measured `f32` Speedups Over Safe & FFTW-Derived Rust Libraries** (`crates/rtfft-bench`, `forward + normalized 1/N inverse`, `N = 64 ..= 16384`, roundtrip SNR `> 120 dB`):
-  - **x86-64 Zen 1 (`AMD Ryzen 3 PRO 2300U`, AVX2+FMA, `HOST_TESTED`)**: beats **`realfft` (`AoS+1/N`)** by **1.41×–1.84×** (`N = 128 ..= 16384`), **`zldsp-fft` (`SoA+1/N`)** by **1.74×–2.06×** (`N = 256 ..= 16384`), and **`microfft` (`SoA+1/N`)** by up to **4.12×** (`N = 1024`).
-  - **ARM64 (`Cortex-A78 cpu7`, NEON, `HOST_TESTED`)**: beats **`zldsp-fft`** by **1.36×–1.45×** (`N = 128 ..= 16384`), **`realfft`** by **1.37×–1.96×**, and **`microfft`** by up to **3.66×**.
-  - **ARM64 (`Moto G53 5G` / Snapdragon SM4350 Kryo 460 Gold `cpu7`, NEON, `DEVICE_VERIFIED`)**: beats **`zldsp-fft`** by **1.45×–1.68×** (`N = 128 ..= 16384`), **`realfft`** by **1.60×–1.78×**, and **`microfft`** by up to **3.56×**.
+  - **x86-64 Zen 1 (`AMD Ryzen 3 PRO 2300U`, AVX2+FMA, `HOST_TESTED`)**: beats **`realfft` (`AoS+1/N`)** by **1.25×–1.84×** (`N = 128 ..= 16384`), **`zldsp-fft` (`SoA+1/N`)** by **1.60×–2.07×** (`N = 128 ..= 16384`), and **`RtFftPlan (scalar)`** beats **`microfft` (`SoA+1/N`)** across all 9 sizes (`N = 64 ..= 16384`) by **1.13×–1.46×**.
+  - **ARM64 (`Cortex-A78 cpu7`, NEON, `HOST_TESTED`)**: beats **`zldsp-fft`** by **1.31×–1.45×** (`N = 128 ..= 16384`), **`realfft`** by **1.37×–1.96×**, and **`RtFftPlan (scalar)`** beats **`microfft`** across all 9 sizes by **1.37×–1.54×**.
+  - **ARM64 (`Moto G53 5G` / Snapdragon SM4350 Kryo 460 Gold `cpu7`, NEON, `DEVICE_VERIFIED`)**: beats **`zldsp-fft`** by **1.43×–1.68×** (`N = 128 ..= 16384`), **`realfft`** by **1.59×–1.79×**, and **`RtFftPlan (scalar)`** beats **`microfft`** across all 9 sizes by **1.30×–1.53×**.
 - **Zero-Extra-RAM / Bit-Identical Staged Execution**: `forward_step(...)` and `inverse_step(...)` distribute FFT stages across real-time audio callbacks (`RtFftPlan`, `Q31FftPlan`, `Q15FftPlan`).
 
 ---
@@ -108,34 +108,34 @@ All libraries below are benchmarked in a unified workspace binary (`cargo run --
 
 | N | `RtFftPlan` (AVX2+FMA) | `RtFftPlan` (SSE4.2) | `zldsp-fft` (`SoA+1/N`) | `realfft` (`AoS+1/N`) | `RtFftPlan` (Scalar) | `microfft` (`SoA+1/N`) | vs `realfft` |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 64 | 185.9 | **183.0** | 192.8 | 191.1 | 399.3 | 435.1 | 1.04× |
-| 128 | **328.9** | 353.7 | 511.9 | 365.2 | 789.6 | 940.6 | 1.11× |
-| 256 | **547.3** | 616.8 | 953.5 | 771.1 | 1703.5 | 1898.4 | 1.41× |
-| 512 | **1034.4** | 1197.7 | 1930.5 | 1643.0 | 3772.7 | 4020.3 | 1.59× |
-| 1024 | **2128.1** | 2395.3 | 3803.1 | 3459.4 | 7509.4 | 8757.8 | 1.63× |
-| 2048 | **4140.6** | 4906.2 | 8525.0 | 7631.2 | 17165.6 | 21571.9 | **1.84×** |
-| 4096 | **9006.2** | 10712.5 | 17631.2 | 16118.8 | 36568.8 | 39231.2 | 1.79× |
-| 8192 | **20312.5** | 22875.0 | 39437.5 | 34837.5 | 102487.5 | 82437.5 | 1.72× |
-| 16384 | **44525.0** | 48475.0 | 81950.0 | 76350.0 | 231550.0 | 171600.0 | 1.71× |
+| 64 | 185.7 | **183.5** | 168.3 | 198.4 | **397.7** | 449.1 | 1.08× |
+| 128 | **304.5** | 338.3 | 486.3 | 381.1 | **756.4** | 1009.0 | 1.25× |
+| 256 | **517.2** | 594.1 | 907.0 | 781.2 | **1568.8** | 2110.9 | 1.51× |
+| 512 | **1035.9** | 1161.7 | 1950.0 | 1646.9 | **3191.4** | 4451.6 | 1.59× |
+| 1024 | **2109.4** | 2362.5 | 3826.6 | 3465.6 | **6731.2** | 9584.4 | 1.64× |
+| 2048 | **4137.5** | 4881.2 | 8553.1 | 7609.4 | **13903.1** | 20256.2 | **1.84×** |
+| 4096 | **8975.0** | 10750.0 | 17625.0 | 16150.0 | **29600.0** | 41912.5 | 1.80× |
+| 8192 | **19337.5** | 23037.5 | 39625.0 | 34812.5 | **61537.5** | 88537.5 | 1.80× |
+| 16384 | **43000.0** | 48525.0 | 81975.0 | 75925.0 | **134075.0** | 172500.0 | 1.77× |
 
-### ARM64 — Moto G53 5G (`DEVICE_VERIFIED`) & Cortex-A78 (`HOST_TESTED`, NEON 128-bit)
+### ARM64 — Moto G53 5G (`DEVICE_VERIFIED`) & Cortex-A78 (`HOST_TESTED`, NEON 128-bit & Scalar)
 
 - **Moto G53 5G**: Snapdragon SM4350 Kryo 460 Gold `cpu7` (max `2.21 GHz`, `schedutil`), static `aarch64-unknown-linux-musl` binary pinned via `taskset 80`.
 - **Cortex-A78**: `cpu7` via `taskset 80` (`aarch64-linux-android`).
 
-| N | A78 `RtFftPlan` | A78 `zldsp-fft` | A78 `realfft` | A78 `microfft` | G53 `RtFftPlan` | G53 `zldsp-fft` | G53 `realfft` | G53 `microfft` |
+| N | A78 NEON | A78 `realfft` | A78 Scalar | A78 `microfft` | G53 NEON | G53 `realfft` | G53 Scalar | G53 `microfft` |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 64 | **180.4** | 196.1 | 247.9 | 540.0 | **249.5** | 276.8 | 318.8 | 716.2 |
-| 128 | **349.0** | 473.4 | 610.7 | 1090.6 | **489.7** | 709.0 | 782.0 | 1480.0 |
-| 256 | **686.0** | 960.0 | 1321.5 | 2347.4 | **945.4** | 1426.0 | 1647.1 | 3038.3 |
-| 512 | **1482.0** | 2009.6 | 2761.4 | 5137.6 | **2030.4** | 3210.5 | 3485.9 | 6710.2 |
-| 1024 | **3048.1** | 4367.8 | 5949.5 | 10962.7 | **4145.5** | 6652.0 | 7360.9 | 14749.3 |
-| 2048 | **6617.8** | 9403.8 | 12644.2 | 23490.4 | **9132.5** | 15058.6 | 16072.6 | 31251.6 |
-| 4096 | **13923.1** | 20182.8 | 27269.2 | 50903.8 | **19108.1** | 31735.0 | 33889.9 | 66468.1 |
-| 8192 | **30317.4** | 43577.0 | 58336.6 | 107846.2 | **42174.4** | 70683.6 | 73593.8 | 144648.5 |
-| 16384 | **67538.5** | 96211.8 | 125788.5 | 228192.2 | **96510.5** | 152760.2 | 158645.8 | 307734.5 |
+| 64 | **181.2** | 247.8 | **381.6** | 537.6 | **256.4** | 320.4 | **547.8** | 713.5 |
+| 128 | **350.5** | 610.6 | **856.5** | 1249.1 | **497.2** | 790.4 | **1168.1** | 1662.7 |
+| 256 | **689.3** | 1319.7 | **1752.4** | 2701.0 | **952.8** | 1647.3 | **2434.3** | 3568.1 |
+| 512 | **1473.6** | 2757.2 | **3908.1** | 5802.3 | **2022.7** | 3492.0 | **5205.5** | 7651.4 |
+| 1024 | **3057.7** | 5938.7 | **8027.6** | 12344.9 | **4126.8** | 7384.4 | **10948.1** | 16467.3 |
+| 2048 | **6617.8** | 12656.2 | **17826.9** | 26115.4 | **8994.1** | 16118.2 | **23440.8** | 34864.9 |
+| 4096 | **13918.2** | 27274.1 | **36750.0** | 55725.9 | **19091.8** | 33968.1 | **49267.6** | 75127.0 |
+| 8192 | **30278.9** | 58423.1 | **80807.6** | 118865.4 | **42122.4** | 73587.2 | **105162.9** | 161243.5 |
+| 16384 | **67923.0** | 126077.0 | **166923.0** | 228711.5 | **95937.5** | 157604.2 | **225052.0** | 310456.0 |
 
-Full min/median tables, `EPYC` & `Xeon` CI-runner AVX2/AVX-512 evaluations, embedded FPU ISA reports, and convolver integration metrics are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Full min/median tables (including `zldsp-fft`, Q1.31 Radix-4 BFP-32 benchmarks, `EPYC` & `Xeon` CI-runner AVX2/AVX-512 evaluations, embedded FPU ISA reports, and convolver integration metrics) are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ---
 

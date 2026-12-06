@@ -31,25 +31,16 @@ fn dit_r4_stage_inplace<const INV: bool>(buf: &mut [[f32; 2]], q: usize) {
         let tw1 = r4_tw_q4(1);
         let tw2 = r4_tw_q4(2);
         let tw3 = r4_tw_q4(3);
-        for grp in buf.chunks_exact_mut(16) {
+        for grp in buf.as_chunks_mut::<16>().0 {
             let (g0, rest) = grp.split_at_mut(4);
             let (g1, rest) = rest.split_at_mut(4);
             let (g2, g3) = rest.split_at_mut(4);
             // k = 0: W = 1 (0 muls)
             let y0 = dft4::<INV>(g0[0], g1[0], g2[0], g3[0]);
             (g0[0], g1[0], g2[0], g3[0]) = (y0[0], y0[1], y0[2], y0[3]);
-            r4_butterfly_inplace::<INV>(
-                &mut g0[1], &mut g1[1], &mut g2[1], &mut g3[1], tw1.0, tw1.1, tw1.2, tw1.3, tw1.4,
-                tw1.5,
-            );
-            r4_butterfly_inplace::<INV>(
-                &mut g0[2], &mut g1[2], &mut g2[2], &mut g3[2], tw2.0, tw2.1, tw2.2, tw2.3, tw2.4,
-                tw2.5,
-            );
-            r4_butterfly_inplace::<INV>(
-                &mut g0[3], &mut g1[3], &mut g2[3], &mut g3[3], tw3.0, tw3.1, tw3.2, tw3.3, tw3.4,
-                tw3.5,
-            );
+            r4_butterfly_inplace::<INV>(&mut g0[1], &mut g1[1], &mut g2[1], &mut g3[1], tw1);
+            r4_butterfly_inplace::<INV>(&mut g0[2], &mut g1[2], &mut g2[2], &mut g3[2], tw2);
+            r4_butterfly_inplace::<INV>(&mut g0[3], &mut g1[3], &mut g2[3], &mut g3[3], tw3);
         }
         return;
     }
@@ -91,7 +82,11 @@ fn dit_r4_stage_inplace<const INV: bool>(buf: &mut [[f32; 2]], q: usize) {
                 let (c2, s2) = twiddle_w1_scalar(h, k);
                 let (c3, s3) = (c1 * c2 - s1 * s2, c1 * s2 + s1 * c2);
                 r4_butterfly_inplace::<INV>(
-                    &mut g0[k], &mut g1[k], &mut g2[k], &mut g3[k], c1, s1, c2, s2, c3, s3,
+                    &mut g0[k],
+                    &mut g1[k],
+                    &mut g2[k],
+                    &mut g3[k],
+                    [c1, s1, c2, s2, c3, s3],
                 );
             }
             r4_butterfly_inplace::<INV>(
@@ -99,12 +94,14 @@ fn dit_r4_stage_inplace<const INV: bool>(buf: &mut [[f32; 2]], q: usize) {
                 &mut g1[h],
                 &mut g2[h],
                 &mut g3[h],
-                FRAC_1_SQRT_2_F32,
-                FRAC_1_SQRT_2_F32,
-                0.0,
-                1.0,
-                -FRAC_1_SQRT_2_F32,
-                FRAC_1_SQRT_2_F32,
+                [
+                    FRAC_1_SQRT_2_F32,
+                    FRAC_1_SQRT_2_F32,
+                    0.0,
+                    1.0,
+                    -FRAC_1_SQRT_2_F32,
+                    FRAC_1_SQRT_2_F32,
+                ],
             );
             for k in (h + 1)..q {
                 let (c1, s1) = twiddle_w1_scalar(q, k);
@@ -112,7 +109,11 @@ fn dit_r4_stage_inplace<const INV: bool>(buf: &mut [[f32; 2]], q: usize) {
                 let (c2, s2) = (-sb, cb);
                 let (c3, s3) = (c1 * c2 - s1 * s2, c1 * s2 + s1 * c2);
                 r4_butterfly_inplace::<INV>(
-                    &mut g0[k], &mut g1[k], &mut g2[k], &mut g3[k], c1, s1, c2, s2, c3, s3,
+                    &mut g0[k],
+                    &mut g1[k],
+                    &mut g2[k],
+                    &mut g3[k],
+                    [c1, s1, c2, s2, c3, s3],
                 );
             }
         }

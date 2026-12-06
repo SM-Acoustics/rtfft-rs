@@ -12,13 +12,9 @@ pub(super) fn r4_butterfly_inplace<const INV: bool>(
     b1: &mut [f32; 2],
     b2: &mut [f32; 2],
     b3: &mut [f32; 2],
-    c1: f32,
-    s1: f32,
-    c2: f32,
-    s2: f32,
-    c3: f32,
-    s3: f32,
+    tw: [f32; 6],
 ) {
+    let [c1, s1, c2, s2, c3, s3] = tw;
     let (a0r, a0i) = (b0[0], b0[1]);
     let (x1r, x1i) = (b1[0], b1[1]);
     let (x2r, x2i) = (b2[0], b2[1]);
@@ -221,7 +217,7 @@ pub(super) fn dft8<const INV: bool>(x: [[f32; 2]; 8]) -> [[f32; 2]; 8] {
 
 /// Twiddle lookup for Radix-4 stage `q = 4` (`k = 0..4`), `0 B` extra ROM.
 #[inline(always)]
-pub(super) fn r4_tw_q4(k: usize) -> (f32, f32, f32, f32, f32, f32) {
+pub(super) fn r4_tw_q4(k: usize) -> [f32; 6] {
     let (c1, s1) = twiddle_w1_scalar(4, k);
     let (c2, s2) = match k {
         0 => (1.0, 0.0),
@@ -229,5 +225,5 @@ pub(super) fn r4_tw_q4(k: usize) -> (f32, f32, f32, f32, f32, f32) {
         2 => (0.0, 1.0),
         _ => (-FRAC_1_SQRT_2_F32, FRAC_1_SQRT_2_F32),
     };
-    (c1, s1, c2, s2, c1 * c2 - s1 * s2, c1 * s2 + s1 * c2)
+    [c1, s1, c2, s2, c1 * c2 - s1 * s2, c1 * s2 + s1 * c2]
 }
