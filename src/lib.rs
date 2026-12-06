@@ -50,6 +50,7 @@ pub mod fft;
 #[cfg(any(feature = "q31", feature = "q15"))]
 mod fixed_round;
 pub mod mixed_radix;
+pub mod nd;
 #[cfg(feature = "q15")]
 pub mod q15;
 #[cfg(feature = "q31")]
@@ -103,6 +104,15 @@ pub use mixed_radix::{MixedCfftF64Plan, MixedRfftF64Plan};
 pub use mixed_radix::{Q15MixedCfftPlan, Q15MixedRfftPlan};
 #[cfg(feature = "q31")]
 pub use mixed_radix::{Q31MixedCfftPlan, Q31MixedRfftPlan};
+pub use nd::OutputLayout;
+#[cfg(feature = "f32")]
+pub use nd::{Fft2dF32Plan, Fft3dF32Plan, Rfft2dF32Plan, Rfft3dF32Plan};
+#[cfg(feature = "f64")]
+pub use nd::{Fft2dF64Plan, Fft3dF64Plan, Rfft2dF64Plan, Rfft3dF64Plan};
+#[cfg(feature = "q15")]
+pub use nd::{Q15Fft2dPlan, Q15Fft3dPlan};
+#[cfg(feature = "q31")]
+pub use nd::{Q31Fft2dPlan, Q31Fft3dPlan};
 #[cfg(feature = "q15")]
 pub use q15::{Q15CfftPlan, Q15FftPlan, Q15StepState};
 #[cfg(feature = "q31")]
