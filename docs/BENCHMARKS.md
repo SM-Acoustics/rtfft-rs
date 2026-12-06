@@ -102,6 +102,46 @@ SSE4.2 `N = 4096` `-3.3%` (one 9-round run had shown a one-sided `+15%` outlier 
 `+1.6%` (SSE4.2 64) and `+0.6%` (AVX2 256) are one timer quantum (`3.1 ns`). Cortex-A78
 (`taskset 80`, 11 interleaved rounds, `55b1fca` vs PR #5): min-vs-min `-0.2..+0.1%` at every `N`.
 
+### PR #6 (`perf/scalar-fpu-dit-fma`, issue #4 embedded part): scalar path (`SimdBackend::scalar()`)
+
+`stockham_r4_stage_scalar` runs the `j` loop outside tiles of `kt = min(256 / s, m / 4s) >= 2` blocks,
+so each `(W^j, W^2j, W^3j)` triple (two ROM lookups, a complex product, the `s == 4` / `j < h` selects)
+serves `kt` butterflies. The butterfly arithmetic is unchanged: outputs are **bitwise identical** to
+`main` (default and `compact-fft-rom`, `N = 64..=16384`, forward + inverse).
+
+**FMA (H5) is not reachable:** `f32::mul_add` does not exist in `core` (`no_std`: `E0599` on rustc
+`1.100.1`, MSRV `1.89`), `libm::fmaf` is software outside aarch64/x86/wasm32, and Rust never contracts
+`a*b + c`. `cargo rustc --release --no-default-features [--features compact-fft-rom] --lib --target <t> -- --emit asm`
+(rustc `1.100.1`, `emb_asm.py`) counts over the whole library:
+
+| Target | ROM | `main` FMA / HW `fmul,fadd,fsub` / soft-float calls | PR #6 |
+|---|---|---:|---:|
+| `riscv32imafc-unknown-none-elf` | default | `0 / 738 / 0` | `0 / 898 / 0` |
+| `riscv32imafc-unknown-none-elf` | compact | `0 / 738 / 0` | `0 / 910 / 0` |
+| `thumbv7em-none-eabihf` | default | `0 / 593 / 0` | `0 / 689 / 0` |
+| `thumbv7em-none-eabihf` | compact | `0 / 593 / 0` | `0 / 689 / 0` |
+
+The extra FP instructions are the second (tiled) butterfly body. Scalar `fwd + inv` ns, **minimum** over rounds:
+
+| N | A78 `main` | A78 PR #6 | A78 delta | Zen 1 `main` | Zen 1 PR #6 | Zen 1 delta |
+|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 473.5 | 476.0 | +0.5% | 415.6 | 425.0 | +2.3% |
+| 128 | 1117.8 | 1100.9 | -1.5% | 778.1 | 800.0 | +2.8% |
+| 256 | 2298.1 | 2238.0 | -2.6% | 1740.6 | 1721.9 | -1.1% |
+| 512 | 5600.9 | 5242.8 | -6.4% | 3893.8 | 3800.0 | -2.4% |
+| 1024 | 11509.7 | 10855.7 | -5.7% | 7875.0 | 7525.0 | -4.4% |
+| 2048 | 28230.8 | 26086.4 | -7.6% | 18800.0 | 17200.0 | -8.5% |
+| 4096 | 56462.0 | 52769.0 | -6.5% | 37700.0 | 36450.0 | -3.3% |
+| 8192 | 131846.0 | 123385.0 | -6.4% | 102400.0 | 101350.0 | -1.0% |
+| 16384 | 269038.5 | 257807.5 | -4.2% | 210700.0 | 212000.0 | +0.6% |
+
+A78: `taskset 80`, 9 interleaved rounds; the `SimdFft (best)` NEON row moved `-0.3..+1.3%` (code untouched).
+Zen 1: `ab_scalar.py`, CPU 2, 18 rounds (2 runs agree within `0.4 pp`), both builds with `-C llvm-args=-align-all-functions=6`.
+At `N <= 128` Zen 1 deltas are placement, not the change: `N = 64` runs the same algorithm as `main`
+(`kt = 1`), the `kt >= 8` variant (same algorithm as `main` at `N = 128`) gave `+10.4%` there, and the
+byte-identical AVX2 kernel gave `N = 64` forward `+27%` without and `-26%` with 64 B function alignment.
+AVX2 / SSE4.2 rows (aligned builds, code untouched): `-1.3..+1.5%` for `N >= 128`.
+
 ---
 
 ## 2. ARM64 — Moto G53 5G (`SM4350`, `cpu7` @ 2.21 GHz, NEON)
