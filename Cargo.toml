@@ -26,8 +26,9 @@ path = "src/lib.rs"
 default = ["f32"]
 # Enables the f32 SIMD/scalar FFT engine (`RtFft` / `RtFftPlan`) powered by `fearless_simd`.
 f32 = ["dep:fearless_simd", "dep:fearless_simd_macros"]
-# Enables runtime CPU feature detection (`Backend::auto()`) via `fearless_simd/std`.
-std = ["f32", "fearless_simd?/std"]
+# Enables runtime CPU feature detection (`Backend::auto()`) via `fearless_simd?/std`
+# when `f32` is enabled (does not pull `f32` or `fearless_simd` into fixed-point builds).
+std = ["fearless_simd?/std"]
 # Compact 16,388 B single quarter-wave twiddle ROM for Flash-constrained FPU MCUs,
 # replacing the default 163,616 B ROM (65,504 B per-stage W1 tables + 98,112 B packed
 # Radix-4 TW_R4_PKT).
@@ -46,7 +47,7 @@ fearless_simd_macros = { version = "0.1.0", optional = true }
 [[bench]]
 name = "fft_bench"
 harness = false
-required-features = ["std"]
+required-features = ["f32", "std"]
 
 [profile.release]
 opt-level = 3
