@@ -29,13 +29,13 @@ pub struct ReadmeDoctests;
 
 mod arch_policy;
 pub mod backend;
+mod engines;
 pub mod error;
 pub mod fft;
 #[cfg(feature = "microfft-fallback")]
 pub mod microfft_backend;
 pub mod simd_fft;
 mod simd_fft_aosoa;
-mod simd_fft_stockham;
 mod tables;
 
 pub use backend::SimdBackend;
