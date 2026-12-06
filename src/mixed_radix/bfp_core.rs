@@ -7,11 +7,15 @@
 //! (`R2 <= 2^29`, `R3/R4 <= 2^28`, `R5 <= 2^27`), computes all butterfly intermediates in `i64`
 //! with single round-to-nearest-even stores to `i32`, and normalizes low-level inputs upward
 //! on entry so `-60 dBFS` (`q31`) and `-40 dBFS` (`q15`) maintain full dynamic range.
+//!
+//! Uses `split_at_checked` + `chunks_exact(l)` + `split_at_mut(l)` for compile-time bounds-check
+//! elision without `.get()`/`.get_mut()` branches, and reuses `TWIDDLE_COS_Q31_2048` whenever
+//! `den` divides `2048`.
 
 use super::bfp_radix5::{stage_radix4_bfp32, stage_radix5_bfp32};
 use crate::fixed_round::{round_shift_even_i32, round_shift_even_i64};
 use crate::mixed_radix::FactorPlan;
-use crate::mixed_radix::trig_fixed::{S3_Q31, twiddle_q31_rational};
+use crate::mixed_radix::trig_fixed::{S3_Q31, twiddle_q31_fast};
 
 const RADIX2_LIMIT_BITS: u32 = 29;
 const RADIX3_LIMIT_BITS: u32 = 28;
@@ -101,31 +105,44 @@ fn stage_radix2_bfp32(
     m: usize,
     inverse: bool,
 ) -> u32 {
-    let ml = m * l;
-    let total = 2 * ml;
-    if l == 0
-        || m == 0
-        || src_re.len() < total
-        || src_im.len() < total
-        || dst_re.len() < total
-        || dst_im.len() < total
-    {
+    let Some(rl) = 2usize.checked_mul(l) else {
+        return 0;
+    };
+    let Some(ml) = m.checked_mul(l) else {
+        return 0;
+    };
+    let Some(total) = 2usize.checked_mul(ml) else {
+        return 0;
+    };
+    if l == 0 || m == 0 {
         return 0;
     }
-    let den = (2 * l) as u64;
+    let (Some((sr, _)), Some((si, _)), Some((dr, _)), Some((di, _))) = (
+        src_re.split_at_checked(total),
+        src_im.split_at_checked(total),
+        dst_re.split_at_mut_checked(total),
+        dst_im.split_at_mut_checked(total),
+    ) else {
+        return 0;
+    };
+    let (Some((s0r, s1r)), Some((s0i, s1i))) = (sr.split_at_checked(ml), si.split_at_checked(ml))
+    else {
+        return 0;
+    };
+    let den = rl as u64;
     let mut or_abs = 0u32;
+
     for p in 0..l {
-        let (wr, wi_raw) = twiddle_q31_rational(p as u64, den);
+        let (wr, wi_raw) = twiddle_q31_fast(p as u64, den);
         let wi = if inverse { -wi_raw } else { wi_raw };
-        for j in 0..m {
-            let i0 = j * l + p;
-            let i1 = ml + i0;
-            let (Some(&v0r), Some(&v0i)) = (src_re.get(i0), src_im.get(i0)) else {
-                continue;
-            };
-            let (Some(&v1r), Some(&v1i)) = (src_re.get(i1), src_im.get(i1)) else {
-                continue;
-            };
+        for (((r0r, r0i), (r1r, r1i)), (dor, doi)) in s0r
+            .chunks_exact(l)
+            .zip(s0i.chunks_exact(l))
+            .zip(s1r.chunks_exact(l).zip(s1i.chunks_exact(l)))
+            .zip(dr.chunks_exact_mut(rl).zip(di.chunks_exact_mut(rl)))
+        {
+            let (v0r, v0i) = (r0r[p], r0i[p]);
+            let (v1r, v1i) = (r1r[p], r1i[p]);
             let x0r = v0r as i64;
             let x0i = v0i as i64;
             let (t1r, t1i) = if p == 0 {
@@ -137,19 +154,15 @@ fn stage_radix2_bfp32(
             let y0i = (x0i + t1i) as i32;
             let y1r = (x0r - t1r) as i32;
             let y1i = (x0i - t1i) as i32;
-            let o0 = j * (2 * l) + p;
-            if let Some(s) = dst_re.get_mut(o0) {
-                *s = y0r;
-            }
-            if let Some(s) = dst_im.get_mut(o0) {
-                *s = y0i;
-            }
-            if let Some(s) = dst_re.get_mut(o0 + l) {
-                *s = y1r;
-            }
-            if let Some(s) = dst_im.get_mut(o0 + l) {
-                *s = y1i;
-            }
+            let (Some((d0r, d1r)), Some((d0i, d1i))) =
+                (dor.split_at_mut_checked(l), doi.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            d0r[p] = y0r;
+            d0i[p] = y0i;
+            d1r[p] = y1r;
+            d1i[p] = y1i;
             or_abs |=
                 y0r.unsigned_abs() | y0i.unsigned_abs() | y1r.unsigned_abs() | y1i.unsigned_abs();
         }
@@ -167,37 +180,57 @@ fn stage_radix3_bfp32(
     m: usize,
     inverse: bool,
 ) -> u32 {
-    let ml = m * l;
-    let total = 3 * ml;
-    if l == 0
-        || m == 0
-        || src_re.len() < total
-        || src_im.len() < total
-        || dst_re.len() < total
-        || dst_im.len() < total
-    {
+    let Some(rl) = 3usize.checked_mul(l) else {
+        return 0;
+    };
+    let Some(ml) = m.checked_mul(l) else {
+        return 0;
+    };
+    let Some(total) = 3usize.checked_mul(ml) else {
+        return 0;
+    };
+    if l == 0 || m == 0 {
         return 0;
     }
-    let den = (3 * l) as u64;
+    let (Some((sr, _)), Some((si, _)), Some((dr, _)), Some((di, _))) = (
+        src_re.split_at_checked(total),
+        src_im.split_at_checked(total),
+        dst_re.split_at_mut_checked(total),
+        dst_im.split_at_mut_checked(total),
+    ) else {
+        return 0;
+    };
+    let Some((s0r, rem)) = sr.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s1r, s2r)) = rem.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s0i, rem)) = si.split_at_checked(ml) else {
+        return 0;
+    };
+    let Some((s1i, s2i)) = rem.split_at_checked(ml) else {
+        return 0;
+    };
+    let den = rl as u64;
     let s3 = if inverse { -S3_Q31 } else { S3_Q31 };
     let mut or_abs = 0u32;
+
     for p in 0..l {
-        let (w1r, w1i_raw) = twiddle_q31_rational(p as u64, den);
-        let (w2r, w2i_raw) = twiddle_q31_rational((2 * p) as u64, den);
+        let (w1r, w1i_raw) = twiddle_q31_fast(p as u64, den);
+        let (w2r, w2i_raw) = twiddle_q31_fast((2 * p) as u64, den);
         let w1i = if inverse { -w1i_raw } else { w1i_raw };
         let w2i = if inverse { -w2i_raw } else { w2i_raw };
-        for j in 0..m {
-            let i0 = j * l + p;
-            let (Some(&v0r), Some(&v0i)) = (src_re.get(i0), src_im.get(i0)) else {
-                continue;
-            };
-            let (Some(&v1r), Some(&v1i)) = (src_re.get(ml + i0), src_im.get(ml + i0)) else {
-                continue;
-            };
-            let (Some(&v2r), Some(&v2i)) = (src_re.get(2 * ml + i0), src_im.get(2 * ml + i0))
-            else {
-                continue;
-            };
+        for ((((r0r, r0i), (r1r, r1i)), (r2r, r2i)), (dor, doi)) in s0r
+            .chunks_exact(l)
+            .zip(s0i.chunks_exact(l))
+            .zip(s1r.chunks_exact(l).zip(s1i.chunks_exact(l)))
+            .zip(s2r.chunks_exact(l).zip(s2i.chunks_exact(l)))
+            .zip(dr.chunks_exact_mut(rl).zip(di.chunks_exact_mut(rl)))
+        {
+            let (v0r, v0i) = (r0r[p], r0i[p]);
+            let (v1r, v1i) = (r1r[p], r1i[p]);
+            let (v2r, v2i) = (r2r[p], r2i[p]);
             let x0r = v0r as i64;
             let x0i = v0i as i64;
             let (x1r, x1i, x2r, x2i) = if p == 0 {
@@ -219,25 +252,27 @@ fn stage_radix3_bfp32(
             let y1i = (m1i - m2r) as i32;
             let y2r = (m1r - m2i) as i32;
             let y2i = (m1i + m2r) as i32;
-            let o0 = j * (3 * l) + p;
-            if let Some(s) = dst_re.get_mut(o0) {
-                *s = y0r;
-            }
-            if let Some(s) = dst_im.get_mut(o0) {
-                *s = y0i;
-            }
-            if let Some(s) = dst_re.get_mut(o0 + l) {
-                *s = y1r;
-            }
-            if let Some(s) = dst_im.get_mut(o0 + l) {
-                *s = y1i;
-            }
-            if let Some(s) = dst_re.get_mut(o0 + 2 * l) {
-                *s = y2r;
-            }
-            if let Some(s) = dst_im.get_mut(o0 + 2 * l) {
-                *s = y2i;
-            }
+            let (Some((d0r, rem_r)), Some((d0i, rem_i))) =
+                (dor.split_at_mut_checked(l), doi.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            let (Some((d1r, rem_r)), Some((d1i, rem_i))) =
+                (rem_r.split_at_mut_checked(l), rem_i.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            let (Some((d2r, _)), Some((d2i, _))) =
+                (rem_r.split_at_mut_checked(l), rem_i.split_at_mut_checked(l))
+            else {
+                continue;
+            };
+            d0r[p] = y0r;
+            d0i[p] = y0i;
+            d1r[p] = y1r;
+            d1i[p] = y1i;
+            d2r[p] = y2r;
+            d2i[p] = y2i;
             or_abs |= y0r.unsigned_abs()
                 | y0i.unsigned_abs()
                 | y1r.unsigned_abs()
@@ -260,13 +295,14 @@ pub(crate) fn mixed_cfft_bfp32_in_place(
     inverse: bool,
 ) -> (i32, u32, bool) {
     let n = plan.len;
-    if re.len() < n || im.len() < n || scr_re.len() < n || scr_im.len() < n {
+    let (Some((re, _)), Some((im, _)), Some((scr_re, _)), Some((scr_im, _))) = (
+        re.split_at_mut_checked(n),
+        im.split_at_mut_checked(n),
+        scr_re.split_at_mut_checked(n),
+        scr_im.split_at_mut_checked(n),
+    ) else {
         return (0, 0, true);
-    }
-    let re = &mut re[..n];
-    let im = &mut im[..n];
-    let scr_re = &mut scr_re[..n];
-    let scr_im = &mut scr_im[..n];
+    };
 
     let mut or_abs = scan_or_abs(re, im);
     if or_abs == 0 {

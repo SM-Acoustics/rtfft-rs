@@ -1,24 +1,34 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! `rtfft`: allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` single real FFT engine crate
-//! covering `f32` SIMD Stockham (`N = 64 ..= 16384`, feature `f32`, enabled by default) and
-//! FPU-free fixed-point block-floating-point Q1.31 (`q31`) / Q1.15 (`q15`, `N = 64 ..= 2048`).
+//! `rtfft`: allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` FFT engine covering
+//! `f32` / `f64` SIMD (`fearless_simd`) and FPU-free fixed-point block-floating-point `Q1.31`
+//! (`q31`) / `Q1.15` (`q15`) across 1D RFFT/CFFT (power-of-two, 5-smooth mixed-radix, and
+//! Bluestein arbitrary/prime lengths) plus separable 2D/3D transforms.
 //!
 //! Extracted from [`rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time
-//! audio, embedded DSP, FPU-less microcontrollers, and spectral applications share one verified
-//! FFT foundation without pulling in full convolution engines.
+//! audio, embedded DSP, FPU-less microcontrollers, scientific computing, and spectral
+//! applications share one verified FFT foundation without mandatory heap allocation.
 //!
 //! ## Core Guarantees
-//! - `#![no_std]` and `#![forbid(unsafe_code)]`; `alloc` is never used (`std` only enables
-//!   runtime CPU feature detection inside `Backend::auto`).
-//! - Split-complex (`SoA`) spectra of length `N / 2 + 1` ([`FftSize::bins`]) with zero DC and
-//!   Nyquist imaginary parts.
-//! - Caller-supplied scratch buffers (zero heap allocation, zero large stack frames).
-//! - Monolithic (`forward` / `inverse`) and progressive staged execution (`forward_step` /
-//!   `inverse_step`).
-//! - Strict FPU isolation: `--no-default-features --features q31` (or `q15`) compiles zero
-//!   `fearless_simd`, `libm`, or `f32` symbols.
+//! - `#![no_std]` and `#![forbid(unsafe_code)]`; all core plans are 100% `no_alloc` with
+//!   caller-supplied scratch buffers (`feature = "alloc"` is strictly opt-in and only adds
+//!   ergonomic heap-owning Bluestein wrappers such as `OwnedBluestein*`).
+//! - `f32` (default): `RtFft` / `RtFftPlan` real FFT (`N = 64 ..= 16384`, monolithic &
+//!   time-distributed staged `forward_step` / `inverse_step`), `CfftF32Plan` (`N = 2 ..= 2^20`
+//!   via Bailey Four-Step), `MixedCfftF32Plan` / `MixedRfftF32Plan`, `BluesteinF32Plan`, and
+//!   2D/3D (`Fft2dF32Plan`, `Rfft2dF32Plan`, `Fft3dF32Plan`, `Rfft3dF32Plan`).
+//! - `f64`: `CfftF64Plan` / `RtFftF64Plan` (`N = 2 ..= 2^20`, `16,400 B` two-table ROM,
+//!   `AoSoA<W>` SIMD), `MixedCfftF64Plan` / `MixedRfftF64Plan`, `BluesteinF64Plan`, and 2D/3D.
+//! - FPU-free `q31` (`2,052 B` ROM) and `q15` (`1,026 B` ROM): power-of-two RFFT/CFFT
+//!   (`N = 64 ..= 2048` / `4 ..= 2048`), 5-smooth mixed-radix, Bluestein arbitrary-N, and
+//!   per-pencil BFP 2D/3D transforms. With `--no-default-features --features q31` (or `q15`),
+//!   zero `fearless_simd`, `libm`, `f32`, `f64`, or soft-float symbols are compiled.
+//! - Under `std` + `f32`: `Backend::auto()` performs runtime CPU feature detection and
+//!   `Backend::auto_tuned()` runs a single cached `OnceLock` `N = 1024` micro-probe on AVX2
+//!   hosts to select AoSoA-4 vs AoSoA-8 automatically.
+//! - Split-complex (`SoA`) spectra of length `N / 2 + 1` ([`FftSize::bins`]) for real transforms,
+//!   with zero DC and Nyquist imaginary parts.
 
 #![no_std]
 #![forbid(unsafe_code)]

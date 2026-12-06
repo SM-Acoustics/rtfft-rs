@@ -50,6 +50,7 @@ pub use conv::{
     round_even_sat_q31_from_i64, sat_q31_sym,
 };
 pub use plan::Q31FftPlan;
+pub(crate) use radix4::twiddle_i32_full;
 pub use raw::{
     irfft_q31_bfp_step_with_scratch, irfft_q31_bfp_with_scratch, rfft_q31_bfp_step_with_scratch,
     rfft_q31_bfp_with_scratch,

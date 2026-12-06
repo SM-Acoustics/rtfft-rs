@@ -184,34 +184,8 @@ impl Q31CfftPlan {
     pub fn forward_in_place(&self, re: &mut [i32], im: &mut [i32]) -> Result<i32, FftError> {
         let n = self.len;
         check_len(re.len().min(im.len()), n)?;
-        let peak = slice_peak(&re[..n], &im[..n]);
-        if peak == 0 {
-            return Ok(0);
-        }
-        let bits = n.trailing_zeros();
-        let odd = (bits & 1) == 1;
-        let first_safe = if odd { 1u32 << 29 } else { RADIX4_Q1_SAFE_PEAK };
-        let sh = entry_shift_safe(peak, first_safe);
-        let mut max_abs = 0u32;
-        for k in 0..n {
-            let r = bit_reverse(k, bits);
-            if k < r {
-                re.swap(k, r);
-                im.swap(k, r);
-            }
-        }
-        for k in 0..n {
-            re[k] = scale_to_fit(re[k], sh);
-            im[k] = scale_to_fit(im[k], sh);
-            max_abs = max_abs.max(re[k].unsigned_abs().max(im[k].unsigned_abs()));
-        }
-        Ok(run_bfp32_stages(
-            &mut re[..n],
-            &mut im[..n],
-            -sh,
-            max_abs,
-            false,
-        ))
+        let (exp, is_zero) = cfft_q31_unnormalized_in_place(&mut re[..n], &mut im[..n], false);
+        Ok(if is_zero { 0 } else { exp })
     }
 
     /// Computes normalized `1/N` inverse BFP-32 CFFT in place (`0` external scratch).
@@ -228,31 +202,52 @@ impl Q31CfftPlan {
             im[..n].fill(0);
             return Ok(0);
         }
-        let peak = slice_peak(&re[..n], &im[..n]);
-        if peak == 0 {
+        let (stage_exp, is_zero) = cfft_q31_unnormalized_in_place(&mut re[..n], &mut im[..n], true);
+        if is_zero {
             return Ok(0);
         }
-        let bits = n.trailing_zeros();
-        let odd = (bits & 1) == 1;
-        let first_safe = if odd { 1u32 << 29 } else { RADIX4_Q1_SAFE_PEAK };
-        let sh = entry_shift_safe(peak, first_safe);
-        let mut max_abs = 0u32;
-        for k in 0..n {
-            let r = bit_reverse(k, bits);
-            if k < r {
-                re.swap(k, r);
-                im.swap(k, r);
-            }
-        }
-        for k in 0..n {
-            re[k] = scale_to_fit(re[k], sh);
-            im[k] = scale_to_fit(im[k], sh);
-            max_abs = max_abs.max(re[k].unsigned_abs().max(im[k].unsigned_abs()));
-        }
-        let stage_exp = run_bfp32_stages(&mut re[..n], &mut im[..n], -sh, max_abs, true);
-        let net_exp = exp + stage_exp - (bits as i32);
+        let net_exp = exp + stage_exp - (n.trailing_zeros() as i32);
         Ok(apply_inverse_scale_sym(&mut re[..n], &mut im[..n], net_exp))
     }
+}
+
+/// Unnormalized in-place power-of-two Q1.31 Radix-4 BFP-32 CFFT (`4 <= len <= 2048`,
+/// `0` scratch, `2,052 B` shared ROM). Returns `(exp, is_zero)`.
+#[inline(never)]
+pub(crate) fn cfft_q31_unnormalized_in_place(
+    re: &mut [i32],
+    im: &mut [i32],
+    inverse: bool,
+) -> (i32, bool) {
+    let n = re.len().min(im.len());
+    if !n.is_power_of_two() || !(MIN_CFFT_Q31_SIZE..=MAX_CFFT_Q31_SIZE).contains(&n) {
+        return (0, true);
+    }
+    let re = &mut re[..n];
+    let im = &mut im[..n];
+    let peak = slice_peak(re, im);
+    if peak == 0 {
+        return (0, true);
+    }
+    let bits = n.trailing_zeros();
+    let odd = (bits & 1) == 1;
+    let first_safe = if odd { 1u32 << 29 } else { RADIX4_Q1_SAFE_PEAK };
+    let sh = entry_shift_safe(peak, first_safe);
+    for k in 0..n {
+        let r = bit_reverse(k, bits);
+        if k < r {
+            re.swap(k, r);
+            im.swap(k, r);
+        }
+    }
+    let mut max_abs = 0u32;
+    for (r, i) in re.iter_mut().zip(im.iter_mut()) {
+        *r = scale_to_fit(*r, sh);
+        *i = scale_to_fit(*i, sh);
+        max_abs = max_abs.max(r.unsigned_abs().max(i.unsigned_abs()));
+    }
+    let (exp, out_peak) = run_bfp32_stages_with_peak(re, im, -sh, max_abs, inverse);
+    (exp, out_peak == 0)
 }
 
 #[inline(always)]
@@ -272,13 +267,17 @@ fn slice_peak(re: &[i32], im: &[i32]) -> u32 {
     peak
 }
 
-fn run_bfp32_stages(
+fn run_bfp32_stages(re: &mut [i32], im: &mut [i32], exp: i32, max_abs: u32, inverse: bool) -> i32 {
+    run_bfp32_stages_with_peak(re, im, exp, max_abs, inverse).0
+}
+
+fn run_bfp32_stages_with_peak(
     re: &mut [i32],
     im: &mut [i32],
     mut exp: i32,
     mut max_abs: u32,
     inverse: bool,
-) -> i32 {
+) -> (i32, u32) {
     let n = re.len();
     let bits = n.trailing_zeros();
     let mut words = SplitWords { re, im };
@@ -302,7 +301,7 @@ fn run_bfp32_stages(
         max_abs = cfft_stage_r4(&mut words, 0, n, n, q, inverse, s);
         q <<= 2;
     }
-    exp
+    (exp, max_abs)
 }
 
 fn apply_inverse_scale_sym(re: &mut [i32], im: &mut [i32], net_exp: i32) -> u64 {
