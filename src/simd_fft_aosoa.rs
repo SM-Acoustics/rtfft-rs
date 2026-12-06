@@ -4,10 +4,12 @@
 //! AoSoA-`W` (`[re(W), im(W)]` packets of `2 * W` floats) Stockham Radix-4 / Radix-8 real FFT
 //! kernel, generic over the packet width:
 //! - `W = 4` (`f32x4`, 32 B packets): AArch64 NEON, x86 SSE4.2, x86-64 AVX2+FMA, WASM128.
-//! - `W = 8` (`f32x8`, 64 B packets): oracle-tested but **not dispatched**. On Zen 1 (128-bit FP
-//!   datapaths) AoSoA-8 lost to AoSoA-4 + FMA at every `N`, even with contiguous 8-lane twiddles
-//!   (`+12..21%` at `N = 512..2048`); re-measure on full-width AVX2 (Zen 2+, Haswell+) before
-//!   dispatching it.
+//! - `W = 8` (`f32x8`, 64 B packets): oracle-tested but **not dispatched**. At the AVX2 level
+//!   (`aosoa8_vs_aosoa4_avx2`, `.github/workflows/avx2-aosoa8-ab.yml`) it beats AoSoA-4 + FMA by
+//!   `8..26%` at `N >= 256` on full-width cores (EPYC 7763 / 9V74 / 9V45, Xeon 6975P / 8573C) but
+//!   loses `9..28%` on Zen 1 (128-bit FP datapaths). Both are `Level::Avx2`, and telling them apart
+//!   needs CPUID (`core::arch`), so AVX2 keeps AoSoA-4 + FMA. On AVX-512 hosts it lands within
+//!   `-13..+7%` of the dispatched SoA kernel: no clear win there either.
 //!
 //! Forced inlining is `#[cfg_attr(not(debug_assertions), inline(always))]`: at `opt-level = 0`
 //! `inline(always)` flattens every stage into one frame without stack-slot reuse, which
@@ -2082,5 +2084,141 @@ mod tests {
         let rom = crate::SimdFft::rom_table_bytes();
         println!("AoSoA-8 ROM {rom} B fallback (fwd_snr_min, inv_snr_min, parseval_max) = {fb:?}");
         println!("AoSoA-8 {level:?} (fwd_snr_min, inv_snr_min, parseval_max) = {best:?}");
+    }
+
+    /// AoSoA-4 + FMA vs AoSoA-8 at the AVX2 level (forced even on AVX-512 hosts), plus the path
+    /// `SimdBackend::detect()` dispatches on this host (AVX-512: SoA Stockham). Rounds rotate the
+    /// variant order; each cell is the median of 31 batches.
+    /// `cargo test --release --features std --lib aosoa8_vs_aosoa4_avx2 -- --ignored --nocapture`
+    /// (needs `std` for `SimdBackend::detect()`).
+    #[cfg(all(feature = "std", target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "benchmark: run with --ignored --nocapture"]
+    fn aosoa8_vs_aosoa4_avx2() {
+        let Some(tok) = Level::try_detect().and_then(|l| l.as_avx2()) else {
+            println!("AVX2 unavailable: skipped");
+            return;
+        };
+        let cpu = std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find(|l| l.starts_with("model name"))
+                    .and_then(|l| l.split(':').nth(1))
+                    .map(|v| v.trim().into())
+            })
+            .or_else(|| std::env::var("PROCESSOR_IDENTIFIER").ok())
+            .unwrap_or_else(|| "unknown".into());
+        let rounds = 21;
+        // [log2n - 6][variant: AoSoA-4, AoSoA-8, detect()][round] = (fwd_ns, inv_ns)
+        let v = vec![(0.0f64, 0.0f64); rounds];
+        let mut t = vec![[v.clone(), v.clone(), v]; 9];
+        dispatch!(Level::Avx2(tok), simd => bench_rounds(simd, &mut t));
+        let best = crate::SimdBackend::detect().name();
+        println!("CPU: {cpu}; AoSoA-4/8 at Avx2 (forced), detect() = {best}; {rounds} rounds");
+        println!(
+            "     N | AoSoA-4 fwd/inv ns (min) | AoSoA-8 fwd/inv ns (min) | W8 vs W4 min | median per-round | detect() fwd+inv | W8 vs detect()"
+        );
+        for (i, row) in t.iter().enumerate() {
+            let min = |v: &[(f64, f64)]| {
+                v.iter().fold((f64::INFINITY, f64::INFINITY), |a, b| {
+                    (a.0.min(b.0), a.1.min(b.1))
+                })
+            };
+            let (a, b) = (min(&row[0]), min(&row[1]));
+            let mut d: Vec<f64> = row[0]
+                .iter()
+                .zip(&row[1])
+                .map(|(x, y)| ((y.0 + y.1) / (x.0 + x.1) - 1.0) * 100.0)
+                .collect();
+            d.sort_by(f64::total_cmp);
+            let c = min(&row[2]);
+            println!(
+                "{:>6} | {:>10.1} / {:>10.1} | {:>10.1} / {:>10.1} | {:>+11.1}% | {:>+15.1}% | {:>16.1} | {:>+13.1}%",
+                64usize << i,
+                a.0,
+                a.1,
+                b.0,
+                b.1,
+                ((b.0 + b.1) / (a.0 + a.1) - 1.0) * 100.0,
+                d[rounds / 2],
+                c.0 + c.1,
+                ((b.0 + b.1) / (c.0 + c.1) - 1.0) * 100.0
+            );
+        }
+    }
+
+    /// Fills `t` (see `aosoa8_vs_aosoa4_avx2`); no closures, so every kernel inlines into the
+    /// `vectorize` context of `S` (an outlined closure would lose `avx2,fma`).
+    #[cfg(all(feature = "std", target_arch = "x86_64"))]
+    #[inline(always)]
+    fn bench_rounds<S: Simd>(simd: S, t: &mut [[Vec<(f64, f64)>; 3]]) {
+        use super::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
+        use crate::{FftBackend, FftSize, SimdBackend, SimdFft};
+        let fft = SimdFft::new(SimdBackend::detect());
+        use std::time::Instant;
+        macro_rules! median_ns {
+            ($calls:expr, $body:expr) => {{
+                let mut v = [0.0f64; 31];
+                for b in &mut v {
+                    let t0 = Instant::now();
+                    for _ in 0..$calls {
+                        $body;
+                    }
+                    *b = t0.elapsed().as_nanos() as f64 / $calls as f64;
+                }
+                v.sort_by(f64::total_cmp);
+                v[15]
+            }};
+        }
+        for r in 0..t[0][0].len() {
+            for (i, cell) in t.iter_mut().enumerate() {
+                let n = 64usize << i;
+                let m = n / 2;
+                let calls = (65536 / n).max(2);
+                let x = signal(n, 0x5EED ^ n as u64);
+                let (mut sr, mut si, mut y, mut sc) = (
+                    vec![0.0f32; m + 1],
+                    vec![0.0f32; m + 1],
+                    vec![0.0f32; n],
+                    vec![0.0f32; n],
+                );
+                for k in [r % 3, (r + 1) % 3, (r + 2) % 3] {
+                    cell[k][r] = if k == 0 {
+                        let f = median_ns!(calls, {
+                            rfft_forward_aosoa4(simd, &x, &mut sr, &mut si, &mut sc, m);
+                            core::hint::black_box(&sr);
+                        });
+                        let i = median_ns!(calls, {
+                            rfft_inverse_aosoa4(simd, &sr, &si, &mut y, &mut sc, m);
+                            core::hint::black_box(&y);
+                        });
+                        (f, i)
+                    } else if k == 2 {
+                        let size = FftSize::ALL[i];
+                        let f = median_ns!(calls, {
+                            fft.rfft_forward(size, &x, &mut sr, &mut si, &mut sc)
+                                .unwrap();
+                            core::hint::black_box(&sr);
+                        });
+                        let i = median_ns!(calls, {
+                            fft.rfft_inverse(size, &sr, &si, &mut y, &mut sc).unwrap();
+                            core::hint::black_box(&y);
+                        });
+                        (f, i)
+                    } else {
+                        let f = median_ns!(calls, {
+                            rfft_forward_aosoa8(simd, &x, &mut sr, &mut si, &mut sc, m);
+                            core::hint::black_box(&sr);
+                        });
+                        let i = median_ns!(calls, {
+                            rfft_inverse_aosoa8(simd, &sr, &si, &mut y, &mut sc, m);
+                            core::hint::black_box(&y);
+                        });
+                        (f, i)
+                    };
+                }
+            }
+        }
     }
 }

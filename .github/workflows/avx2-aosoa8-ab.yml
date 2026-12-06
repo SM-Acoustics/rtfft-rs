@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+# SPDX-License-Identifier: MPL-2.0
+
+# AoSoA-4 + FMA vs AoSoA-8, both at the AVX2 level, on GitHub-hosted x86-64 runners (issue #4).
+# Each matrix job may land on a different CPU; the test prints the model.
+name: AVX2 AoSoA-8 A/B
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: [.github/workflows/avx2-aosoa8-ab.yml]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ab:
+    name: AoSoA-4 vs AoSoA-8 (AVX2, run ${{ matrix.run }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: lscpu
+      - run: cargo test --release --features std --lib aosoa8_vs_aosoa4_avx2 -- --ignored --nocapture
