@@ -184,9 +184,7 @@ fn stage_r4_col<
     let di = dst_im[..n1 * W].as_chunks_mut::<W>().0;
 
     for k in 0..s {
-        let (c1s, s1s) = F::tw_pow2(span, k);
-        let (c2s, s2s) = F::tw_pow2(span, 2 * k);
-        let (c3s, s3s) = F::tw_pow2(span, 3 * k);
+        let ((c1s, s1s), (c2s, s2s), (c3s, s3s)) = F::tw_stage(s, k);
         let (c1, s1) = (V::splat(simd, c1s), V::splat(simd, s1s));
         let (c2, s2) = (V::splat(simd, c2s), V::splat(simd, s2s));
         let (c3, s3) = (V::splat(simd, c3s), V::splat(simd, s3s));
@@ -248,35 +246,26 @@ fn final_tw_col<
     let sr = src_re[..n1 * W].as_chunks::<W>().0;
     let si = src_im[..n1 * W].as_chunks::<W>().0;
 
-    let mut step_r_a = [F::ZERO; 16];
-    let mut step_i_a = [F::ZERO; 16];
-    let mut q1_r_a = [F::ZERO; 16];
-    let mut q1_i_a = [F::ZERO; 16];
-    let mut q2_r_a = [F::ZERO; 16];
-    let mut q2_i_a = [F::ZERO; 16];
-    let mut q3_r_a = [F::ZERO; 16];
-    let mut q3_i_a = [F::ZERO; 16];
+    let mut ar = [F::ZERO; 16];
+    let mut ai = [F::ZERO; 16];
     for j in 0..W {
-        let c = c0 + j;
-        let (sr_j, si_j) = F::tw_pow2(n_total, c);
-        step_r_a[j] = sr_j;
-        step_i_a[j] = si_j;
-        let (q1r, q1i) = F::tw_pow2(n_total, s * c);
-        let (q2r, q2i) = F::cmul_pos(q1r, q1i, q1r, q1i);
-        let (q3r, q3i) = F::cmul_pos(q1r, q1i, q2r, q2i);
-        q1_r_a[j] = q1r;
-        q1_i_a[j] = q1i;
-        q2_r_a[j] = q2r;
-        q2_i_a[j] = q2i;
-        q3_r_a[j] = q3r;
-        q3_i_a[j] = q3i;
+        let (sr_j, si_j) = F::tw_pow2(n_total, c0 + j);
+        ar[j] = sr_j;
+        ai[j] = si_j;
     }
+    let (step_r, step_i) = (V::from_slice(simd, &ar[..W]), V::from_slice(simd, &ai[..W]));
+    for j in 0..W {
+        let (qr, qi) = F::tw_pow2(n_total, s * (c0 + j));
+        ar[j] = qr;
+        ai[j] = qi;
+    }
+    let (q1r, q1i) = (V::from_slice(simd, &ar[..W]), V::from_slice(simd, &ai[..W]));
+    let (q2r, q2i) = cmul_pos_v(q1r, q1i, q1r, q1i);
+    let (q3r, q3i) = cmul_pos_v(q1r, q1i, q2r, q2i);
 
     let (mut w0r, mut w0i) = (V::splat(simd, F::ONE), V::splat(simd, F::ZERO));
     for k in 0..s {
         if (k & 15) == 0 && k > 0 {
-            let mut ar = [F::ZERO; 16];
-            let mut ai = [F::ZERO; 16];
             for j in 0..W {
                 let (cr, ci) = F::tw_pow2(n_total, k * (c0 + j));
                 ar[j] = cr;
@@ -287,9 +276,7 @@ fn final_tw_col<
         }
 
         let (yr, yi) = {
-            let (c1s, s1s) = F::tw_pow2(n1, k);
-            let (c2s, s2s) = F::tw_pow2(n1, 2 * k);
-            let (c3s, s3s) = F::tw_pow2(n1, 3 * k);
+            let ((c1s, s1s), (c2s, s2s), (c3s, s3s)) = F::tw_stage(s, k);
             let a0r = V::from_slice(simd, &sr[k]);
             let a0i = V::from_slice(simd, &si[k]);
             let (a1r, a1i) = cmul_dir_v::<S, V, INV>(
@@ -316,39 +303,19 @@ fn final_tw_col<
         let (z0r, z0i) = cmul_dir_v::<S, V, INV>(yr[0], yi[0], w0r, w0i);
         io.st(k * n2 + c0, W, z0r, z0i);
 
-        let (w1r, w1i) = cmul_pos_v(
-            w0r,
-            w0i,
-            V::from_slice(simd, &q1_r_a[..W]),
-            V::from_slice(simd, &q1_i_a[..W]),
-        );
+        let (w1r, w1i) = cmul_pos_v(w0r, w0i, q1r, q1i);
         let (z1r, z1i) = cmul_dir_v::<S, V, INV>(yr[1], yi[1], w1r, w1i);
         io.st((k + s) * n2 + c0, W, z1r, z1i);
 
-        let (w2r, w2i) = cmul_pos_v(
-            w0r,
-            w0i,
-            V::from_slice(simd, &q2_r_a[..W]),
-            V::from_slice(simd, &q2_i_a[..W]),
-        );
+        let (w2r, w2i) = cmul_pos_v(w0r, w0i, q2r, q2i);
         let (z2r, z2i) = cmul_dir_v::<S, V, INV>(yr[2], yi[2], w2r, w2i);
         io.st((k + 2 * s) * n2 + c0, W, z2r, z2i);
 
-        let (w3r, w3i) = cmul_pos_v(
-            w0r,
-            w0i,
-            V::from_slice(simd, &q3_r_a[..W]),
-            V::from_slice(simd, &q3_i_a[..W]),
-        );
+        let (w3r, w3i) = cmul_pos_v(w0r, w0i, q3r, q3i);
         let (z3r, z3i) = cmul_dir_v::<S, V, INV>(yr[3], yi[3], w3r, w3i);
         io.st((k + 3 * s) * n2 + c0, W, z3r, z3i);
 
-        (w0r, w0i) = cmul_pos_v(
-            w0r,
-            w0i,
-            V::from_slice(simd, &step_r_a[..W]),
-            V::from_slice(simd, &step_i_a[..W]),
-        );
+        (w0r, w0i) = cmul_pos_v(w0r, w0i, step_r, step_i);
     }
 }
 
@@ -407,8 +374,10 @@ pub(crate) fn four_step_step1_f32_simd<S: Simd, const INV: bool>(
 ) {
     let n = n1 * n2;
     match S::f32s::LEN {
-        16 => step1_col_simd::<S, f32x16<S>, f32, 16, INV>(simd, io, buf_re, buf_im, n, n1, n2),
-        8 => step1_col_simd::<S, f32x8<S>, f32, 8, INV>(simd, io, buf_re, buf_im, n, n1, n2),
+        16 if n1 <= 128 => {
+            step1_col_simd::<S, f32x16<S>, f32, 16, INV>(simd, io, buf_re, buf_im, n, n1, n2)
+        }
+        8 | 16 => step1_col_simd::<S, f32x8<S>, f32, 8, INV>(simd, io, buf_re, buf_im, n, n1, n2),
         _ => step1_col_simd::<S, f32x4<S>, f32, 4, INV>(simd, io, buf_re, buf_im, n, n1, n2),
     }
 }
@@ -425,8 +394,10 @@ pub(crate) fn four_step_step1_f64_simd<S: Simd, const INV: bool>(
 ) {
     let n = n1 * n2;
     match S::f64s::LEN {
-        8 => step1_col_simd::<S, f64x8<S>, f64, 8, INV>(simd, io, buf_re, buf_im, n, n1, n2),
-        4 => step1_col_simd::<S, f64x4<S>, f64, 4, INV>(simd, io, buf_re, buf_im, n, n1, n2),
+        8 if n1 <= 128 => {
+            step1_col_simd::<S, f64x8<S>, f64, 8, INV>(simd, io, buf_re, buf_im, n, n1, n2)
+        }
+        4 | 8 => step1_col_simd::<S, f64x4<S>, f64, 4, INV>(simd, io, buf_re, buf_im, n, n1, n2),
         _ => step1_col_simd::<S, f64x2<S>, f64, 2, INV>(simd, io, buf_re, buf_im, n, n1, n2),
     }
 }

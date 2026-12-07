@@ -5,7 +5,7 @@
 //! single-transpose Step 1+2 kernel (`I_{n2} ⊗ DFT_{n1}` + fused twiddles).
 
 #[cfg(feature = "f32")]
-use crate::tables::FRAC_1_SQRT_2_F32;
+use crate::tables::{FRAC_1_SQRT_2_F32, twiddle_w1_scalar};
 #[cfg(feature = "f32")]
 use crate::two_table::twiddle_pow2_f32;
 #[cfg(feature = "f64")]
@@ -22,7 +22,7 @@ pub(crate) trait FourStepFloat:
     const SQRT1_2: Self;
     fn scale_inv(n: usize) -> Self;
     fn tw_pow2(n: usize, k: usize) -> (Self, Self);
-    fn cmul_pos(ar: Self, ai: Self, br: Self, bi: Self) -> (Self, Self);
+    fn tw_stage(stage_s: usize, k: usize) -> ((Self, Self), (Self, Self), (Self, Self));
     fn cmul_dir<const INV: bool>(xr: Self, xi: Self, wc: Self, ws: Self) -> (Self, Self);
 }
 
@@ -40,8 +40,19 @@ impl FourStepFloat for f32 {
         twiddle_pow2_f32(n, k)
     }
     #[inline(always)]
-    fn cmul_pos(ar: Self, ai: Self, br: Self, bi: Self) -> (Self, Self) {
-        (ar * br - ai * bi, ar * bi + ai * br)
+    fn tw_stage(stage_s: usize, k: usize) -> ((Self, Self), (Self, Self), (Self, Self)) {
+        if !(4..=4096).contains(&stage_s) {
+            let span = stage_s << 2;
+            return (
+                twiddle_pow2_f32(span, k),
+                twiddle_pow2_f32(span, 2 * k),
+                twiddle_pow2_f32(span, 3 * k),
+            );
+        }
+        let (c1, s1) = twiddle_w1_scalar(stage_s, k);
+        let (c2, s2) = (c1 * c1 - s1 * s1, (c1 + c1) * s1);
+        let (c3, s3) = (c1 * c2 - s1 * s2, c1 * s2 + s1 * c2);
+        ((c1, s1), (c2, s2), (c3, s3))
     }
     #[inline(always)]
     fn cmul_dir<const INV: bool>(xr: Self, xi: Self, wc: Self, ws: Self) -> (Self, Self) {
@@ -67,8 +78,11 @@ impl FourStepFloat for f64 {
         twiddle_pow2_f64(n, k)
     }
     #[inline(always)]
-    fn cmul_pos(ar: Self, ai: Self, br: Self, bi: Self) -> (Self, Self) {
-        (ar * br - ai * bi, ar * bi + ai * br)
+    fn tw_stage(stage_s: usize, k: usize) -> ((Self, Self), (Self, Self), (Self, Self)) {
+        let (c1, s1) = twiddle_pow2_f64(stage_s << 2, k);
+        let (c2, s2) = (c1 * c1 - s1 * s1, (c1 + c1) * s1);
+        let (c3, s3) = (c1 * c2 - s1 * s2, c1 * s2 + s1 * c2);
+        ((c1, s1), (c2, s2), (c3, s3))
     }
     #[inline(always)]
     fn cmul_dir<const INV: bool>(xr: Self, xi: Self, wc: Self, ws: Self) -> (Self, Self) {
@@ -275,9 +289,7 @@ pub(crate) fn four_step_step1_scalar<F: FourStepFloat, const INV: bool>(
             let is_last = span == n1;
             for p in 0..blocks {
                 for k in 0..s {
-                    let (c1, s1) = F::tw_pow2(span, k);
-                    let (c2, s2) = F::tw_pow2(span, 2 * k);
-                    let (c3, s3) = F::tw_pow2(span, 3 * k);
+                    let ((c1, s1), (c2, s2), (c3, s3)) = F::tw_stage(s, k);
                     let ib = p * s + k;
                     let (a1r, a1i) = F::cmul_dir::<INV>(cur_re[ib + q], cur_im[ib + q], c1, s1);
                     let (a2r, a2i) =

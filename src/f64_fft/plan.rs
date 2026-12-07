@@ -178,10 +178,15 @@ impl CfftF64Plan {
             } else {
                 four_step_cfft_f64_scalar::<INV>(in_re, in_im, out_re, out_im, scratch, n);
             }
+        } else if n <= DIRECT_POW2_MAX {
+            dispatch!(
+                self.backend.level(),
+                simd => cfft_direct_f64_simd_entry::<_, INV>(simd, in_re, in_im, out_re, out_im, scratch, n)
+            );
         } else {
             dispatch!(
                 self.backend.level(),
-                simd => cfft_f64_oop_simd::<_, INV>(simd, in_re, in_im, out_re, out_im, scratch, n)
+                simd => four_step_cfft_f64_simd_entry::<_, INV>(simd, in_re, in_im, out_re, out_im, scratch, n)
             );
         }
         Ok(())
@@ -209,10 +214,15 @@ impl CfftF64Plan {
         }
         if self.backend.is_scalar() || self.backend.level().is_fallback() {
             cfft_f64_ip_scalar::<INV>(re, im, scratch, n);
+        } else if n <= DIRECT_POW2_MAX {
+            dispatch!(
+                self.backend.level(),
+                simd => cfft_direct_f64_ip_simd_entry::<_, INV>(simd, re, im, scratch, n)
+            );
         } else {
             dispatch!(
                 self.backend.level(),
-                simd => cfft_f64_ip_simd::<_, INV>(simd, re, im, scratch, n)
+                simd => four_step_cfft_f64_ip_simd_entry::<_, INV>(simd, re, im, scratch, n)
             );
         }
         Ok(())
@@ -242,14 +252,14 @@ pub(crate) fn cfft_f64_ip_simd_body<S: Simd, const INV: bool>(
     n: usize,
 ) {
     if n <= DIRECT_POW2_MAX {
-        cfft_direct_f64_in_place_simd::<S, INV>(simd, re, im, scratch, n);
+        cfft_direct_f64_ip_simd_entry::<S, INV>(simd, re, im, scratch, n);
     } else {
-        four_step_cfft_f64_ip_simd::<S, INV>(simd, re, im, scratch, n);
+        four_step_cfft_f64_ip_simd_entry::<S, INV>(simd, re, im, scratch, n);
     }
 }
 
 #[simd]
-fn cfft_f64_oop_simd<S: Simd, const INV: bool>(
+fn cfft_direct_f64_simd_entry<S: Simd, const INV: bool>(
     simd: S,
     in_re: &[f64],
     in_im: &[f64],
@@ -258,20 +268,40 @@ fn cfft_f64_oop_simd<S: Simd, const INV: bool>(
     scratch: &mut [f64],
     n: usize,
 ) {
-    if n <= DIRECT_POW2_MAX {
-        cfft_direct_f64_simd::<S, INV>(simd, in_re, in_im, out_re, out_im, scratch, n);
-    } else {
-        four_step_cfft_f64_simd::<S, INV>(simd, in_re, in_im, out_re, out_im, scratch, n);
-    }
+    cfft_direct_f64_simd::<S, INV>(simd, in_re, in_im, out_re, out_im, scratch, n);
 }
 
 #[simd]
-fn cfft_f64_ip_simd<S: Simd, const INV: bool>(
+fn four_step_cfft_f64_simd_entry<S: Simd, const INV: bool>(
+    simd: S,
+    in_re: &[f64],
+    in_im: &[f64],
+    out_re: &mut [f64],
+    out_im: &mut [f64],
+    scratch: &mut [f64],
+    n: usize,
+) {
+    four_step_cfft_f64_simd::<S, INV>(simd, in_re, in_im, out_re, out_im, scratch, n);
+}
+
+#[simd]
+fn cfft_direct_f64_ip_simd_entry<S: Simd, const INV: bool>(
     simd: S,
     re: &mut [f64],
     im: &mut [f64],
     scratch: &mut [f64],
     n: usize,
 ) {
-    cfft_f64_ip_simd_body::<S, INV>(simd, re, im, scratch, n);
+    cfft_direct_f64_in_place_simd::<S, INV>(simd, re, im, scratch, n);
+}
+
+#[simd]
+fn four_step_cfft_f64_ip_simd_entry<S: Simd, const INV: bool>(
+    simd: S,
+    re: &mut [f64],
+    im: &mut [f64],
+    scratch: &mut [f64],
+    n: usize,
+) {
+    four_step_cfft_f64_ip_simd::<S, INV>(simd, re, im, scratch, n);
 }

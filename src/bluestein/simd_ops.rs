@@ -240,6 +240,11 @@ pub(crate) fn post_chirp_v<
     post_chirp_scalar::<F, INV>(ar_t, ai_t, wr_t, wi_t, rt, it, scale, neg_scale);
 }
 
+/// Target-feature-preserving CFFT executor trait for single-dispatch Bluestein.
+pub(crate) trait BluesteinCfft<S: Simd, F: BluesteinFloat> {
+    fn exec_ip<const INV: bool>(simd: S, re: &mut [F], im: &mut [F], scratch: &mut [F], l: usize);
+}
+
 /// Complete single-dispatch Bluestein execution body shared by `f32` and `f64`.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
@@ -247,6 +252,7 @@ pub(crate) fn bluestein_simd_exec<
     S: Simd,
     V: SimdFloat<S, Element = F>,
     F: BluesteinFloat,
+    C: BluesteinCfft<S, F>,
     const W: usize,
     const INV: bool,
 >(
@@ -262,15 +268,13 @@ pub(crate) fn bluestein_simd_exec<
     cfft_scr: &mut [F],
     scale: F,
     neg_scale: F,
-    cfft_fwd: impl FnOnce(S, &mut [F], &mut [F], &mut [F], usize),
-    cfft_inv: impl FnOnce(S, &mut [F], &mut [F], &mut [F], usize),
 ) {
     let n = re.len();
     let l = a_re.len();
     pre_chirp_v::<S, V, F, W, INV>(simd, re, im, w_re, w_im, a_re, a_im);
-    cfft_fwd(simd, a_re, a_im, cfft_scr, l);
+    C::exec_ip::<false>(simd, a_re, a_im, cfft_scr, l);
     spectral_mul_v::<S, V, F, W>(simd, a_re, a_im, b_re, b_im);
-    cfft_inv(simd, a_re, a_im, cfft_scr, l);
+    C::exec_ip::<true>(simd, a_re, a_im, cfft_scr, l);
     post_chirp_v::<S, V, F, W, INV>(
         simd,
         &a_re[..n],

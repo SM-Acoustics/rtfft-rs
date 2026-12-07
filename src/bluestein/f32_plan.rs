@@ -5,7 +5,7 @@
 
 use crate::backend::Backend;
 use crate::bluestein::simd_ops::{
-    bluestein_simd_exec, post_chirp_scalar, pre_chirp_scalar, spectral_mul_scalar,
+    BluesteinCfft, bluestein_simd_exec, post_chirp_scalar, pre_chirp_scalar, spectral_mul_scalar,
 };
 use crate::bluestein::{bluestein_conv_len, chirp_phase_num};
 use crate::cfft::{CfftF32Plan, cfft_f32_ip_scalar, cfft_f32_ip_simd_body};
@@ -252,6 +252,21 @@ impl BluesteinF32Plan {
     }
 }
 
+struct F32BluesteinCfft;
+
+impl<S: Simd> BluesteinCfft<S, f32> for F32BluesteinCfft {
+    #[inline(always)]
+    fn exec_ip<const INV: bool>(
+        simd: S,
+        re: &mut [f32],
+        im: &mut [f32],
+        scratch: &mut [f32],
+        l: usize,
+    ) {
+        cfft_f32_ip_simd_body::<S, INV>(simd, re, im, scratch, l);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[simd]
 fn bluestein_f32_simd<S: Simd, const INV: bool>(
@@ -269,53 +284,14 @@ fn bluestein_f32_simd<S: Simd, const INV: bool>(
     neg_scale: f32,
 ) {
     match S::f32s::LEN {
-        16 => bluestein_simd_exec::<S, f32x16<S>, f32, 16, INV>(
-            simd,
-            re,
-            im,
-            w_re,
-            w_im,
-            b_re,
-            b_im,
-            a_re,
-            a_im,
-            cfft_scr,
-            scale,
-            neg_scale,
-            cfft_f32_ip_simd_body::<S, false>,
-            cfft_f32_ip_simd_body::<S, true>,
+        16 => bluestein_simd_exec::<S, f32x16<S>, f32, F32BluesteinCfft, 16, INV>(
+            simd, re, im, w_re, w_im, b_re, b_im, a_re, a_im, cfft_scr, scale, neg_scale,
         ),
-        8 => bluestein_simd_exec::<S, f32x8<S>, f32, 8, INV>(
-            simd,
-            re,
-            im,
-            w_re,
-            w_im,
-            b_re,
-            b_im,
-            a_re,
-            a_im,
-            cfft_scr,
-            scale,
-            neg_scale,
-            cfft_f32_ip_simd_body::<S, false>,
-            cfft_f32_ip_simd_body::<S, true>,
+        8 => bluestein_simd_exec::<S, f32x8<S>, f32, F32BluesteinCfft, 8, INV>(
+            simd, re, im, w_re, w_im, b_re, b_im, a_re, a_im, cfft_scr, scale, neg_scale,
         ),
-        _ => bluestein_simd_exec::<S, f32x4<S>, f32, 4, INV>(
-            simd,
-            re,
-            im,
-            w_re,
-            w_im,
-            b_re,
-            b_im,
-            a_re,
-            a_im,
-            cfft_scr,
-            scale,
-            neg_scale,
-            cfft_f32_ip_simd_body::<S, false>,
-            cfft_f32_ip_simd_body::<S, true>,
+        _ => bluestein_simd_exec::<S, f32x4<S>, f32, F32BluesteinCfft, 4, INV>(
+            simd, re, im, w_re, w_im, b_re, b_im, a_re, a_im, cfft_scr, scale, neg_scale,
         ),
     }
 }
