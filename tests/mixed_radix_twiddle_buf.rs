@@ -4,8 +4,12 @@
 //! Verification of `with_twiddle_buf`, large pure-odd `l > 16` recurrence (`3^7`, `5^5`),
 //! out-of-place/in-place Cooley-Tukey `f32`/`f64` parity, and `FftError` checks.
 
+#![cfg(any(feature = "f32", feature = "f64"))]
+
 use core::f64::consts::PI;
-use rtfft::{Backend, FftError};
+use rtfft::Backend;
+#[cfg(feature = "f32")]
+use rtfft::FftError;
 
 struct Rng(u64);
 impl Rng {
