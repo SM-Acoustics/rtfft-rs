@@ -84,8 +84,90 @@ pub(crate) fn transpose_tiled_f64_scalar(src: &[f64], dst: &mut [f64], rows: usi
     }
 }
 
-/// SIMD L1d-tiled transpose of an `rows x cols` matrix into `cols x rows` using native `W x W`
-/// (`2x2`, `4x4`, or `8x8`) in-register micro-transposes with scalar edge handling.
+#[inline(always)]
+fn transpose_4x4_strips_f64<S: Simd>(
+    simd: S,
+    src: &[f64],
+    dst: &mut [f64],
+    dims: (usize, usize),
+    r_bounds: (usize, usize),
+    c_bounds: (usize, usize),
+) {
+    let (rows, cols) = dims;
+    let (r_start, r_end_lim) = r_bounds;
+    let (c_start, c_end_lim) = c_bounds;
+    let mut r0 = r_start;
+    while r0 < r_end_lim {
+        let r_end = (r0 + TILE_F64).min(r_end_lim);
+        let mut c0 = c_start;
+        while c0 < c_end_lim {
+            let c_end = (c0 + TILE_F64).min(c_end_lim);
+            let mut r = r0;
+            while r < r_end {
+                let mut c = c0;
+                while c < c_end {
+                    let b0 = f64x4::from_slice(simd, &src[r * cols + c..r * cols + c + 4]);
+                    let b1 =
+                        f64x4::from_slice(simd, &src[(r + 1) * cols + c..(r + 1) * cols + c + 4]);
+                    let b2 =
+                        f64x4::from_slice(simd, &src[(r + 2) * cols + c..(r + 2) * cols + c + 4]);
+                    let b3 =
+                        f64x4::from_slice(simd, &src[(r + 3) * cols + c..(r + 3) * cols + c + 4]);
+                    let [t0, t1, t2, t3] = transpose_4x4_f64([b0, b1, b2, b3]);
+                    t0.store_slice(&mut dst[c * rows + r..c * rows + r + 4]);
+                    t1.store_slice(&mut dst[(c + 1) * rows + r..(c + 1) * rows + r + 4]);
+                    t2.store_slice(&mut dst[(c + 2) * rows + r..(c + 2) * rows + r + 4]);
+                    t3.store_slice(&mut dst[(c + 3) * rows + r..(c + 3) * rows + r + 4]);
+                    c += 4;
+                }
+                r += 4;
+            }
+            c0 += TILE_F64;
+        }
+        r0 += TILE_F64;
+    }
+}
+
+#[inline(always)]
+fn transpose_2x2_strips_f64<S: Simd>(
+    simd: S,
+    src: &[f64],
+    dst: &mut [f64],
+    dims: (usize, usize),
+    r_bounds: (usize, usize),
+    c_bounds: (usize, usize),
+) {
+    let (rows, cols) = dims;
+    let (r_start, r_end_lim) = r_bounds;
+    let (c_start, c_end_lim) = c_bounds;
+    let mut r0 = r_start;
+    while r0 < r_end_lim {
+        let r_end = (r0 + TILE_F64).min(r_end_lim);
+        let mut c0 = c_start;
+        while c0 < c_end_lim {
+            let c_end = (c0 + TILE_F64).min(c_end_lim);
+            let mut r = r0;
+            while r < r_end {
+                let mut c = c0;
+                while c < c_end {
+                    let b0 = f64x2::from_slice(simd, &src[r * cols + c..r * cols + c + 2]);
+                    let b1 =
+                        f64x2::from_slice(simd, &src[(r + 1) * cols + c..(r + 1) * cols + c + 2]);
+                    let [t0, t1] = transpose_2x2_f64([b0, b1]);
+                    t0.store_slice(&mut dst[c * rows + r..c * rows + r + 2]);
+                    t1.store_slice(&mut dst[(c + 1) * rows + r..(c + 1) * rows + r + 2]);
+                    c += 2;
+                }
+                r += 2;
+            }
+            c0 += TILE_F64;
+        }
+        r0 += TILE_F64;
+    }
+}
+
+/// SIMD L1d-tiled transpose of an `rows x cols` matrix into `cols x rows` using `8x8` / `4x4` /
+/// `2x2` in-register micro-transposes so at most one remainder row hits scalar code.
 #[inline(always)]
 pub(crate) fn transpose_tiled_f64<S: Simd>(
     simd: S,
@@ -94,77 +176,64 @@ pub(crate) fn transpose_tiled_f64<S: Simd>(
     rows: usize,
     cols: usize,
 ) {
+    if rows == 1 {
+        dst[..cols].copy_from_slice(&src[..cols]);
+        return;
+    }
     let lanes = S::f64s::LEN;
-    let w = if lanes >= 8 && rows >= 8 && cols >= 8 {
-        8
-    } else if lanes >= 4 && rows >= 4 && cols >= 4 {
-        4
+    let c2 = cols & !1;
+    let r2 = if cols >= 2 { rows & !1 } else { 0 };
+    let (r4, c4) = if lanes >= 4 && rows >= 4 && cols >= 4 {
+        (rows & !3, cols & !3)
     } else {
-        2
+        (0, 0)
     };
-    let r_vec = rows & !(w - 1);
-    let c_vec = cols & !(w - 1);
 
-    let mut r0 = 0;
-    while r0 < r_vec {
-        let r_end = (r0 + TILE_F64).min(r_vec);
-        let mut c0 = 0;
-        while c0 < c_vec {
-            let c_end = (c0 + TILE_F64).min(c_vec);
-            let mut r = r0;
-            while r < r_end {
-                let mut c = c0;
-                while c < c_end {
-                    match w {
-                        8 => {
-                            let blk = core::array::from_fn(|i| {
-                                let off = (r + i) * cols + c;
-                                f64x8::from_slice(simd, &src[off..off + 8])
-                            });
-                            let tr = transpose_8x8_f64(blk);
-                            for (j, col) in tr.iter().enumerate() {
-                                let off = (c + j) * rows + r;
-                                col.store_slice(&mut dst[off..off + 8]);
-                            }
+    if lanes >= 8 && rows >= 8 && cols >= 8 {
+        let r8 = rows & !7;
+        let c8 = cols & !7;
+        let mut r0 = 0;
+        while r0 < r8 {
+            let r_end = (r0 + TILE_F64).min(r8);
+            let mut c0 = 0;
+            while c0 < c8 {
+                let c_end = (c0 + TILE_F64).min(c8);
+                let mut r = r0;
+                while r < r_end {
+                    let mut c = c0;
+                    while c < c_end {
+                        let blk = core::array::from_fn(|i| {
+                            let off = (r + i) * cols + c;
+                            f64x8::from_slice(simd, &src[off..off + 8])
+                        });
+                        let tr = transpose_8x8_f64(blk);
+                        for (j, col) in tr.iter().enumerate() {
+                            let off = (c + j) * rows + r;
+                            col.store_slice(&mut dst[off..off + 8]);
                         }
-                        4 => {
-                            let blk = core::array::from_fn(|i| {
-                                let off = (r + i) * cols + c;
-                                f64x4::from_slice(simd, &src[off..off + 4])
-                            });
-                            let tr = transpose_4x4_f64(blk);
-                            for (j, col) in tr.iter().enumerate() {
-                                let off = (c + j) * rows + r;
-                                col.store_slice(&mut dst[off..off + 4]);
-                            }
-                        }
-                        _ => {
-                            let blk = core::array::from_fn(|i| {
-                                let off = (r + i) * cols + c;
-                                f64x2::from_slice(simd, &src[off..off + 2])
-                            });
-                            let tr = transpose_2x2_f64(blk);
-                            for (j, col) in tr.iter().enumerate() {
-                                let off = (c + j) * rows + r;
-                                col.store_slice(&mut dst[off..off + 2]);
-                            }
-                        }
+                        c += 8;
                     }
-                    c += w;
+                    r += 8;
                 }
-                r += w;
+                c0 += TILE_F64;
             }
-            c0 += TILE_F64;
+            r0 += TILE_F64;
         }
-        r0 += TILE_F64;
+        transpose_4x4_strips_f64(simd, src, dst, (rows, cols), (0, r8), (c8, c4));
+        transpose_4x4_strips_f64(simd, src, dst, (rows, cols), (r8, r4), (0, c4));
+    } else if r4 >= 4 {
+        transpose_4x4_strips_f64(simd, src, dst, (rows, cols), (0, r4), (0, c4));
     }
 
-    for r in 0..r_vec {
-        for c in c_vec..cols {
+    transpose_2x2_strips_f64(simd, src, dst, (rows, cols), (0, r4), (c4, c2));
+    transpose_2x2_strips_f64(simd, src, dst, (rows, cols), (r4, r2), (0, c2));
+
+    for r in 0..r2 {
+        for c in c2..cols {
             dst[c * rows + r] = src[r * cols + c];
         }
     }
-    for r in r_vec..rows {
+    for r in r2..rows {
         for c in 0..cols {
             dst[c * rows + r] = src[r * cols + c];
         }

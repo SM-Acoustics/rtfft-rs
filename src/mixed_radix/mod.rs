@@ -16,13 +16,33 @@ pub(crate) mod bfp_core;
 #[cfg(any(feature = "q31", feature = "q15"))]
 mod bfp_radix5;
 #[cfg(feature = "f32")]
+mod f32_ct;
+#[cfg(feature = "f32")]
+mod f32_ct_odd;
+#[cfg(feature = "f32")]
+mod f32_ct_small;
+#[cfg(feature = "f32")]
+mod f32_kernels;
+#[cfg(feature = "f32")]
 mod f32_plan;
+#[cfg(feature = "f32")]
+mod f32_rfft;
 #[cfg(feature = "f32")]
 mod f32_scalar;
 #[cfg(feature = "f32")]
 mod f32_simd;
 #[cfg(feature = "f64")]
+mod f64_ct;
+#[cfg(feature = "f64")]
+mod f64_ct_odd;
+#[cfg(feature = "f64")]
+mod f64_ct_small;
+#[cfg(feature = "f64")]
+mod f64_kernels;
+#[cfg(feature = "f64")]
 mod f64_plan;
+#[cfg(feature = "f64")]
+mod f64_rfft;
 #[cfg(feature = "f64")]
 mod f64_scalar;
 #[cfg(feature = "f64")]
@@ -41,9 +61,13 @@ pub use bfp_cfft::Q15MixedCfftPlan;
 #[cfg(feature = "q31")]
 pub use bfp_cfft::Q31MixedCfftPlan;
 #[cfg(feature = "f32")]
-pub use f32_plan::{MixedCfftF32Plan, MixedRfftF32Plan};
+pub use f32_plan::{MixedCfftF32Plan, MixedCfftF32WithTwiddles};
+#[cfg(feature = "f32")]
+pub use f32_rfft::MixedRfftF32Plan;
 #[cfg(feature = "f64")]
-pub use f64_plan::{MixedCfftF64Plan, MixedRfftF64Plan};
+pub use f64_plan::{MixedCfftF64Plan, MixedCfftF64WithTwiddles};
+#[cfg(feature = "f64")]
+pub use f64_rfft::MixedRfftF64Plan;
 #[cfg(feature = "q15")]
 pub use q15_plan::Q15MixedRfftPlan;
 #[cfg(feature = "q31")]
@@ -143,5 +167,84 @@ impl FactorPlan {
     #[inline]
     pub(crate) fn stages(&self) -> &[u8] {
         &self.radices[..self.num_stages]
+    }
+}
+
+/// Float mixed-radix Cooley-Tukey factorization `N = odd_len * pow2_len` (`odd_len = 3^b * 5^c`,
+/// `pow2_len = 2^a`), scheduling `3` then `5` stages first over contiguous `pow2_len` rows.
+#[cfg(any(feature = "f32", feature = "f64"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FloatFactorPlan {
+    pub(crate) len: usize,
+    pub(crate) odd_len: usize,
+    pub(crate) pow2_len: usize,
+    pub(crate) odd_radices: [u8; MAX_STAGES],
+    pub(crate) odd_stages: usize,
+    pub(crate) factor_plan: FactorPlan,
+}
+
+#[cfg(any(feature = "f32", feature = "f64"))]
+impl FloatFactorPlan {
+    /// Builds a `FloatFactorPlan` for a 5-smooth length `n >= 2`, or returns `None`.
+    #[must_use]
+    pub(crate) const fn new(n: usize) -> Option<Self> {
+        let Some(factor_plan) = FactorPlan::new(n) else {
+            return None;
+        };
+        let pow2_shift = n.trailing_zeros();
+        let pow2_len = 1usize << pow2_shift;
+        let odd_len = n >> pow2_shift;
+        let mut odd_radices = [0u8; MAX_STAGES];
+        let mut odd_stages = 0usize;
+        let mut rem = odd_len;
+        while rem.is_multiple_of(3) {
+            odd_radices[odd_stages] = 3;
+            odd_stages += 1;
+            rem /= 3;
+        }
+        while rem.is_multiple_of(5) {
+            odd_radices[odd_stages] = 5;
+            odd_stages += 1;
+            rem /= 5;
+        }
+        Some(Self {
+            len: n,
+            odd_len,
+            pow2_len,
+            odd_radices,
+            odd_stages,
+            factor_plan,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn odd_stages(&self) -> &[u8] {
+        &self.odd_radices[..self.odd_stages]
+    }
+
+    /// Length in elements (`f32` or `f64`) required by [`MixedCfftF32Plan::with_twiddle_buf`] /
+    /// [`MixedCfftF64Plan::with_twiddle_buf`].
+    #[must_use]
+    pub(crate) const fn twiddle_buf_len(&self) -> usize {
+        if self.odd_len <= 1 {
+            return 0;
+        }
+        let mut odd_tw = 0usize;
+        let mut l = 1usize;
+        let mut idx = 0usize;
+        while idx < self.odd_stages {
+            let r = self.odd_radices[idx] as usize;
+            if l > 1 {
+                odd_tw += 2 * (r - 1) * l;
+            }
+            l *= r;
+            idx += 1;
+        }
+        let cross_tw = if self.pow2_len >= 2 {
+            2 * (self.odd_len - 1) * self.pow2_len
+        } else {
+            0
+        };
+        odd_tw + cross_tw
     }
 }

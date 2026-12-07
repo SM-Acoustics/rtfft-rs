@@ -16,6 +16,32 @@ use super::vec::{
 };
 use fearless_simd::{Simd, f64x2, f64x4, f64x8, prelude::*};
 
+/// Executes a split-scratch AoSoA-`W` out-of-place `f64` power-of-two CFFT (`16 <= n <= 16384`).
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(crate) fn cfft_direct_f64_simd_split<S: Simd, const INV: bool>(
+    simd: S,
+    in_re: &[f64],
+    in_im: &[f64],
+    out_re: &mut [f64],
+    out_im: &mut [f64],
+    sc_lo: &mut [f64],
+    sc_hi: &mut [f64],
+    n: usize,
+) {
+    match S::f64s::LEN {
+        8 if n >= 64 => cfft_aosoa_f64::<S, f64x8<S>, 8, INV>(
+            simd, in_re, in_im, out_re, out_im, sc_lo, sc_hi, n,
+        ),
+        4 | 8 => cfft_aosoa_f64::<S, f64x4<S>, 4, INV>(
+            simd, in_re, in_im, out_re, out_im, sc_lo, sc_hi, n,
+        ),
+        _ => cfft_aosoa_f64::<S, f64x2<S>, 2, INV>(
+            simd, in_re, in_im, out_re, out_im, sc_lo, sc_hi, n,
+        ),
+    }
+}
+
 /// Executes a direct split-complex `f64` power-of-two CFFT (`2 <= n <= 16384`) using AoSoA-`W`
 /// (`f64x2`, `f64x4`, or `f64x8`) SIMD.
 #[inline(always)]
@@ -32,15 +58,8 @@ pub(crate) fn cfft_direct_f64_simd<S: Simd, const INV: bool>(
         cfft_direct_f64_scalar::<INV>(in_re, in_im, out_re, out_im, scratch, n);
         return;
     }
-    match S::f64s::LEN {
-        8 if n >= 64 => {
-            cfft_aosoa_f64::<S, f64x8<S>, 8, INV>(simd, in_re, in_im, out_re, out_im, scratch, n)
-        }
-        4 | 8 => {
-            cfft_aosoa_f64::<S, f64x4<S>, 4, INV>(simd, in_re, in_im, out_re, out_im, scratch, n)
-        }
-        _ => cfft_aosoa_f64::<S, f64x2<S>, 2, INV>(simd, in_re, in_im, out_re, out_im, scratch, n),
-    }
+    let (sc_lo, sc_hi) = scratch[..2 * n].split_at_mut(n);
+    cfft_direct_f64_simd_split::<S, INV>(simd, in_re, in_im, out_re, out_im, sc_lo, sc_hi, n);
 }
 
 /// Executes an in-place direct split-complex `f64` power-of-two CFFT (`2 <= n <= 16384`) using
@@ -114,6 +133,7 @@ fn stage_soa_dispatch<S: Simd, const INV: bool>(
 /// Fuses `pass0` directly into AoSoA-`W` and picks the initial ping-pong parity so the final
 /// Stockham stage always reads from `scratch` and writes straight into `(out_re, out_im)` with
 /// zero extra copy passes.
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn cfft_aosoa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
     simd: S,
@@ -121,7 +141,8 @@ fn cfft_aosoa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
     in_im: &[f64],
     out_re: &mut [f64],
     out_im: &mut [f64],
-    scratch: &mut [f64],
+    sc_lo: &mut [f64],
+    sc_hi: &mut [f64],
     n: usize,
 ) {
     let scale = if INV { 1.0f64 / (n as f64) } else { 1.0f64 };
@@ -137,7 +158,6 @@ fn cfft_aosoa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
     let num_mid = ((log2_n - s_init.trailing_zeros()) / 2) - 1;
     let start_in_out = (num_mid & 1) == 1;
 
-    let (sc_lo, sc_hi) = scratch[..2 * n].split_at_mut(n);
     let (mut cur_lo, mut cur_hi, mut nxt_lo, mut nxt_hi): (
         &mut [f64],
         &mut [f64],

@@ -3,23 +3,13 @@
 
 //! Vertical SIMD (`I_W ⊗ DFT_r`, Franchetti & Püschel ICASSP 2007) Stockham DIT mixed-radix
 //! (`2, 3, 4, 5`) stages in `f64` (`feature = "f64"`).
-//!
-//! Uses `(-a).mul_add(b, acc)` (`fmls` on NEON with `0` vector `fneg`, `vfnmadd231pd` on
-//! AVX2+FMA), `split_at_checked`/`split_at_mut_checked` for compile-time bounds-check elision
-//! without inner-loop divisions, and `two_table::twiddle_pow2_f64` for power-of-two stages.
 
+use super::f64_kernels::{TwStreamF64, cmul_dir_v, cmul_v, r3_bfly_v, r5_bfly_v};
 use super::f64_scalar::{
     stage_r2_scalar_f64, stage_r3_scalar_f64, stage_r4_scalar_f64, stage_r5_scalar_f64,
 };
-use crate::mixed_radix::FactorPlan;
-use crate::mixed_radix::trig_float::{K51_F64, S3_F64, S51_F64, S52_F64, twiddle_f64_rational};
-use crate::two_table::{TWO_TABLE_MAX_N, twiddle_pow2_f64};
+use crate::mixed_radix::{FactorPlan, FloatFactorPlan};
 use fearless_simd::{Simd, prelude::*};
-
-#[inline(always)]
-fn cmul_vec_f64<S: Simd>(xr: S::f64s, xi: S::f64s, wr: S::f64s, wi: S::f64s) -> (S::f64s, S::f64s) {
-    ((-xi).mul_add(wi, xr * wr), xr.mul_add(wi, xi * wr))
-}
 
 #[inline(always)]
 fn ld_pair<S: Simd, const W: usize>(simd: S, r: &[f64], i: &[f64]) -> (S::f64s, S::f64s) {
@@ -60,29 +50,6 @@ fn split_win_mut<const R: usize, const W: usize>(
         s = tail;
     }
     Some(out)
-}
-
-#[inline(never)]
-fn load_tw_vec_f64<S: Simd, const W: usize, const INV: bool>(
-    simd: S,
-    p: usize,
-    u: usize,
-    den: u64,
-) -> (S::f64s, S::f64s) {
-    let (mut br, mut bi) = ([0.0f64; W], [0.0f64; W]);
-    if den.is_power_of_two() && (den as usize) <= TWO_TABLE_MAX_N {
-        let den_u = den as usize;
-        for (lane, (r_s, i_s)) in br.iter_mut().zip(bi.iter_mut()).enumerate() {
-            let (c, s) = twiddle_pow2_f64(den_u, (p + lane) * u);
-            (*r_s, *i_s) = (c, if INV { s } else { -s });
-        }
-    } else {
-        for (lane, (r_s, i_s)) in br.iter_mut().zip(bi.iter_mut()).enumerate() {
-            let (tr, ti) = twiddle_f64_rational(((p + lane) * u) as u64, den);
-            (*r_s, *i_s) = (tr, if INV { -ti } else { ti });
-        }
-    }
-    ld_pair::<S, W>(simd, &br, &bi)
 }
 
 struct Bands<'a, 'b, const R: usize> {
@@ -184,13 +151,14 @@ fn stage_r2_simd_f64<S: Simd, const W: usize, const INV: bool>(
         return;
     };
     let (n_chunks, den) = (l / W, bands.rl as u64);
+    let mut tw = TwStreamF64::<S, W, INV>::new(simd, den);
     for p_blk in 0..n_chunks {
         let p = p_blk * W;
-        let (wr, wi) = load_tw_vec_f64::<S, W, INV>(simd, p, 1, den);
+        let (wr, wi) = tw.next_w1(simd, p, None);
         bands.for_each_group::<W>(l, p, |[r0r, r1r], [r0i, r1i], [d0r, d1r], [d0i, d1i]| {
             let (x0r, x0i) = ld_pair::<S, W>(simd, r0r, r0i);
             let (a1r, a1i) = ld_pair::<S, W>(simd, r1r, r1i);
-            let (t1r, t1i) = cmul_vec_f64::<S>(a1r, a1i, wr, wi);
+            let (t1r, t1i) = cmul_v::<S, S::f64s>(a1r, a1i, wr, wi);
             st_pair::<S, W>(x0r + t1r, x0i + t1i, d0r, d0i);
             st_pair::<S, W>(x0r - t1r, x0i - t1i, d1r, d1i);
         });
@@ -202,7 +170,7 @@ fn stage_r2_simd_f64<S: Simd, const W: usize, const INV: bool>(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn stage_r3_simd_f64<S: Simd, const W: usize, const INV: bool>(
+fn stage_r3_simd_f64<S: Simd, const W: usize, const INV: bool, const CONJ_TBL: bool>(
     simd: S,
     src_re: &[f64],
     src_im: &[f64],
@@ -210,32 +178,30 @@ fn stage_r3_simd_f64<S: Simd, const W: usize, const INV: bool>(
     dst_im: &mut [f64],
     l: usize,
     m: usize,
+    tw_odd: Option<&[f64]>,
 ) {
     let Some(mut bands) = prep_bands::<3>(src_re, src_im, dst_re, dst_im, l, m) else {
         return;
     };
     let (n_chunks, den) = (l / W, bands.rl as u64);
-    let half = S::f64s::splat(simd, 0.5f64);
-    let s3 = S::f64s::splat(simd, if INV { -S3_F64 } else { S3_F64 });
+    let mut tw = TwStreamF64::<S, W, INV>::new(simd, den);
     for p_blk in 0..n_chunks {
         let p = p_blk * W;
-        let (w1r, w1i) = load_tw_vec_f64::<S, W, INV>(simd, p, 1, den);
-        let (w2r, w2i) = load_tw_vec_f64::<S, W, INV>(simd, p, 2, den);
+        let w1 = tw.next_w1(simd, p, tw_odd.map(|t| &t[..2 * l]));
+        let w2 = tw.harmonic(simd, p, 2, l, tw_odd, w1, w1);
         bands.for_each_group::<W>(
             l,
             p,
             |[r0r, r1r, r2r], [r0i, r1i, r2i], [d0r, d1r, d2r], [d0i, d1i, d2i]| {
-                let (x0r, x0i) = ld_pair::<S, W>(simd, r0r, r0i);
+                let x0 = ld_pair::<S, W>(simd, r0r, r0i);
                 let (a1r, a1i) = ld_pair::<S, W>(simd, r1r, r1i);
                 let (a2r, a2i) = ld_pair::<S, W>(simd, r2r, r2i);
-                let (x1r, x1i) = cmul_vec_f64::<S>(a1r, a1i, w1r, w1i);
-                let (x2r, x2i) = cmul_vec_f64::<S>(a2r, a2i, w2r, w2i);
-                let (t1r, t1i) = (x1r + x2r, x1i + x2i);
-                let (m1r, m1i) = ((-half).mul_add(t1r, x0r), (-half).mul_add(t1i, x0i));
-                let (m2r, m2i) = (s3 * (x1r - x2r), s3 * (x1i - x2i));
-                st_pair::<S, W>(x0r + t1r, x0i + t1i, d0r, d0i);
-                st_pair::<S, W>(m1r + m2i, m1i - m2r, d1r, d1i);
-                st_pair::<S, W>(m1r - m2i, m1i + m2r, d2r, d2i);
+                let x1 = cmul_dir_v::<S, S::f64s, CONJ_TBL>(a1r, a1i, w1.0, w1.1);
+                let x2 = cmul_dir_v::<S, S::f64s, CONJ_TBL>(a2r, a2i, w2.0, w2.1);
+                let [y0, y1, y2] = r3_bfly_v::<S, S::f64s, INV>(simd, x0, x1, x2);
+                st_pair::<S, W>(y0.0, y0.1, d0r, d0i);
+                st_pair::<S, W>(y1.0, y1.1, d1r, d1i);
+                st_pair::<S, W>(y2.0, y2.1, d2r, d2i);
             },
         );
     }
@@ -259,11 +225,12 @@ fn stage_r4_simd_f64<S: Simd, const W: usize, const INV: bool>(
         return;
     };
     let (n_chunks, den) = (l / W, bands.rl as u64);
+    let mut tw = TwStreamF64::<S, W, INV>::new(simd, den);
     for p_blk in 0..n_chunks {
         let p = p_blk * W;
-        let (w1r, w1i) = load_tw_vec_f64::<S, W, INV>(simd, p, 1, den);
-        let (w2r, w2i) = load_tw_vec_f64::<S, W, INV>(simd, p, 2, den);
-        let (w3r, w3i) = load_tw_vec_f64::<S, W, INV>(simd, p, 3, den);
+        let w1 = tw.next_w1(simd, p, None);
+        let w2 = tw.harmonic(simd, p, 2, l, None, w1, w1);
+        let w3 = tw.harmonic(simd, p, 3, l, None, w1, w2);
         bands.for_each_group::<W>(
             l,
             p,
@@ -275,9 +242,9 @@ fn stage_r4_simd_f64<S: Simd, const W: usize, const INV: bool>(
                 let (u1r, u1i) = ld_pair::<S, W>(simd, r1r, r1i);
                 let (u2r, u2i) = ld_pair::<S, W>(simd, r2r, r2i);
                 let (u3r, u3i) = ld_pair::<S, W>(simd, r3r, r3i);
-                let (x1r, x1i) = cmul_vec_f64::<S>(u1r, u1i, w1r, w1i);
-                let (x2r, x2i) = cmul_vec_f64::<S>(u2r, u2i, w2r, w2i);
-                let (x3r, x3i) = cmul_vec_f64::<S>(u3r, u3i, w3r, w3i);
+                let (x1r, x1i) = cmul_v::<S, S::f64s>(u1r, u1i, w1.0, w1.1);
+                let (x2r, x2i) = cmul_v::<S, S::f64s>(u2r, u2i, w2.0, w2.1);
+                let (x3r, x3i) = cmul_v::<S, S::f64s>(u3r, u3i, w3.0, w3.1);
                 let (a0r, a0i, a1r, a1i) = (x0r + x2r, x0i + x2i, x0r - x2r, x0i - x2i);
                 let (b0r, b0i, b1r, b1i) = (x1r + x3r, x1i + x3i, x1r - x3r, x1i - x3i);
                 st_pair::<S, W>(a0r + b0r, a0i + b0i, d0r, d0i);
@@ -299,7 +266,7 @@ fn stage_r4_simd_f64<S: Simd, const W: usize, const INV: bool>(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn stage_r5_simd_f64<S: Simd, const W: usize, const INV: bool>(
+fn stage_r5_simd_f64<S: Simd, const W: usize, const INV: bool, const CONJ_TBL: bool>(
     simd: S,
     src_re: &[f64],
     src_im: &[f64],
@@ -307,21 +274,19 @@ fn stage_r5_simd_f64<S: Simd, const W: usize, const INV: bool>(
     dst_im: &mut [f64],
     l: usize,
     m: usize,
+    tw_odd: Option<&[f64]>,
 ) {
     let Some(mut bands) = prep_bands::<5>(src_re, src_im, dst_re, dst_im, l, m) else {
         return;
     };
     let (n_chunks, den) = (l / W, bands.rl as u64);
-    let qtr = S::f64s::splat(simd, 0.25f64);
-    let k51 = S::f64s::splat(simd, K51_F64);
-    let s51 = S::f64s::splat(simd, if INV { -S51_F64 } else { S51_F64 });
-    let s52 = S::f64s::splat(simd, if INV { -S52_F64 } else { S52_F64 });
+    let mut tw = TwStreamF64::<S, W, INV>::new(simd, den);
     for p_blk in 0..n_chunks {
         let p = p_blk * W;
-        let (w1r, w1i) = load_tw_vec_f64::<S, W, INV>(simd, p, 1, den);
-        let (w2r, w2i) = load_tw_vec_f64::<S, W, INV>(simd, p, 2, den);
-        let (w3r, w3i) = load_tw_vec_f64::<S, W, INV>(simd, p, 3, den);
-        let (w4r, w4i) = load_tw_vec_f64::<S, W, INV>(simd, p, 4, den);
+        let w1 = tw.next_w1(simd, p, tw_odd.map(|t| &t[..2 * l]));
+        let w2 = tw.harmonic(simd, p, 2, l, tw_odd, w1, w1);
+        let w3 = tw.harmonic(simd, p, 3, l, tw_odd, w1, w2);
+        let w4 = tw.harmonic(simd, p, 4, l, tw_odd, w1, w2);
         bands.for_each_group::<W>(
             l,
             p,
@@ -329,31 +294,21 @@ fn stage_r5_simd_f64<S: Simd, const W: usize, const INV: bool>(
              [r0i, r1i, r2i, r3i, r4i],
              [d0r, d1r, d2r, d3r, d4r],
              [d0i, d1i, d2i, d3i, d4i]| {
+                let x0 = ld_pair::<S, W>(simd, r0r, r0i);
                 let (u1r, u1i) = ld_pair::<S, W>(simd, r1r, r1i);
-                let (u4r, u4i) = ld_pair::<S, W>(simd, r4r, r4i);
-                let (x1r, x1i) = cmul_vec_f64::<S>(u1r, u1i, w1r, w1i);
-                let (x4r, x4i) = cmul_vec_f64::<S>(u4r, u4i, w4r, w4i);
-                let (t1r, t1i, t3r, t3i) = (x1r + x4r, x1i + x4i, x1r - x4r, x1i - x4i);
                 let (u2r, u2i) = ld_pair::<S, W>(simd, r2r, r2i);
                 let (u3r, u3i) = ld_pair::<S, W>(simd, r3r, r3i);
-                let (x2r, x2i) = cmul_vec_f64::<S>(u2r, u2i, w2r, w2i);
-                let (x3r, x3i) = cmul_vec_f64::<S>(u3r, u3i, w3r, w3i);
-                let (t2r, t2i, t4r, t4i) = (x2r + x3r, x2i + x3i, x2r - x3r, x2i - x3i);
-                let (x0r, x0i) = ld_pair::<S, W>(simd, r0r, r0i);
-                let (t5r, t5i) = (t1r + t2r, t1i + t2i);
-                let (m0r, m0i) = ((-qtr).mul_add(t5r, x0r), (-qtr).mul_add(t5i, x0i));
-                let (m1r, m1i) = (k51 * (t1r - t2r), k51 * (t1i - t2i));
-                let (r1r, r1i, r2r, r2i) = (m0r + m1r, m0i + m1i, m0r - m1r, m0i - m1i);
-                let (q1r, q1i) = (s51.mul_add(t3r, s52 * t4r), s51.mul_add(t3i, s52 * t4i));
-                let (q2r, q2i) = (
-                    (-s51).mul_add(t4r, s52 * t3r),
-                    (-s51).mul_add(t4i, s52 * t3i),
-                );
-                st_pair::<S, W>(x0r + t5r, x0i + t5i, d0r, d0i);
-                st_pair::<S, W>(r1r + q1i, r1i - q1r, d1r, d1i);
-                st_pair::<S, W>(r2r + q2i, r2i - q2r, d2r, d2i);
-                st_pair::<S, W>(r2r - q2i, r2i + q2r, d3r, d3i);
-                st_pair::<S, W>(r1r - q1i, r1i + q1r, d4r, d4i);
+                let (u4r, u4i) = ld_pair::<S, W>(simd, r4r, r4i);
+                let x1 = cmul_dir_v::<S, S::f64s, CONJ_TBL>(u1r, u1i, w1.0, w1.1);
+                let x2 = cmul_dir_v::<S, S::f64s, CONJ_TBL>(u2r, u2i, w2.0, w2.1);
+                let x3 = cmul_dir_v::<S, S::f64s, CONJ_TBL>(u3r, u3i, w3.0, w3.1);
+                let x4 = cmul_dir_v::<S, S::f64s, CONJ_TBL>(u4r, u4i, w4.0, w4.1);
+                let [y0, y1, y2, y3, y4] = r5_bfly_v::<S, S::f64s, INV>(simd, [x0, x1, x2, x3, x4]);
+                st_pair::<S, W>(y0.0, y0.1, d0r, d0i);
+                st_pair::<S, W>(y1.0, y1.1, d1r, d1i);
+                st_pair::<S, W>(y2.0, y2.1, d2r, d2i);
+                st_pair::<S, W>(y3.0, y3.1, d3r, d3i);
+                st_pair::<S, W>(y4.0, y4.1, d4r, d4i);
             },
         );
     }
@@ -362,36 +317,60 @@ fn stage_r5_simd_f64<S: Simd, const W: usize, const INV: bool>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn run_stages_f64<S: Simd, const W: usize, const INV: bool>(
+fn run_stage_slice_f64<S: Simd, const W: usize, const INV: bool>(
     simd: S,
-    plan: &FactorPlan,
+    n: usize,
+    stages: &[u8],
     re: &mut [f64],
     im: &mut [f64],
     scr_re: &mut [f64],
     scr_im: &mut [f64],
+    mut tw_buf: Option<&[f64]>,
 ) {
     if S::f64s::LEN != W {
         return;
     }
-    let n = plan.len;
     let mut l = 1usize;
     let mut primary = true;
-    for &radix in plan.stages() {
+    for &radix in stages {
         let r = radix as usize;
         let Some(rl) = r.checked_mul(l) else { return };
         let Some(m) = n.checked_div(rl) else { return };
+        let stage_tw = if l > 1 {
+            let lt = 2 * (r - 1) * l;
+            if let Some(t) = tw_buf.take() {
+                let (head, tail) = t.split_at(lt);
+                tw_buf = Some(tail);
+                Some(head)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let (sr, si, dr, di): (&[f64], &[f64], &mut [f64], &mut [f64]) = if primary {
             (re, im, scr_re, scr_im)
         } else {
             (scr_re, scr_im, re, im)
         };
         if l >= W {
-            match radix {
-                2 => stage_r2_simd_f64::<S, W, INV>(simd, sr, si, dr, di, l, m),
-                3 => stage_r3_simd_f64::<S, W, INV>(simd, sr, si, dr, di, l, m),
-                4 => stage_r4_simd_f64::<S, W, INV>(simd, sr, si, dr, di, l, m),
-                _ => stage_r5_simd_f64::<S, W, INV>(simd, sr, si, dr, di, l, m),
+            match (radix, INV && stage_tw.is_some()) {
+                (2, _) => stage_r2_simd_f64::<S, W, INV>(simd, sr, si, dr, di, l, m),
+                (3, true) => {
+                    stage_r3_simd_f64::<S, W, INV, true>(simd, sr, si, dr, di, l, m, stage_tw)
+                }
+                (3, false) => {
+                    stage_r3_simd_f64::<S, W, INV, false>(simd, sr, si, dr, di, l, m, stage_tw)
+                }
+                (4, _) => stage_r4_simd_f64::<S, W, INV>(simd, sr, si, dr, di, l, m),
+                (_, true) => {
+                    stage_r5_simd_f64::<S, W, INV, true>(simd, sr, si, dr, di, l, m, stage_tw)
+                }
+                (_, false) => {
+                    stage_r5_simd_f64::<S, W, INV, false>(simd, sr, si, dr, di, l, m, stage_tw)
+                }
             }
         } else {
             match radix {
@@ -417,6 +396,51 @@ fn run_stages_f64<S: Simd, const W: usize, const INV: bool>(
     }
 }
 
+/// Pure-odd `3^b * 5^c` SIMD Stockham DIT in-place (`f64`) with optional `tw_buf`.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(crate) fn mixed_odd_table_f64_simd_in_place<S: Simd>(
+    simd: S,
+    plan: &FloatFactorPlan,
+    re: &mut [f64],
+    im: &mut [f64],
+    scr_re: &mut [f64],
+    scr_im: &mut [f64],
+    tw_buf: Option<&[f64]>,
+    inv: bool,
+) {
+    let n = plan.len;
+    let stages = plan.odd_stages();
+    match (S::f64s::LEN, inv) {
+        (2, false) => {
+            run_stage_slice_f64::<S, 2, false>(simd, n, stages, re, im, scr_re, scr_im, tw_buf)
+        }
+        (2, true) => {
+            run_stage_slice_f64::<S, 2, true>(simd, n, stages, re, im, scr_re, scr_im, tw_buf)
+        }
+        (4, false) => {
+            run_stage_slice_f64::<S, 4, false>(simd, n, stages, re, im, scr_re, scr_im, tw_buf)
+        }
+        (4, true) => {
+            run_stage_slice_f64::<S, 4, true>(simd, n, stages, re, im, scr_re, scr_im, tw_buf)
+        }
+        (8, false) => {
+            run_stage_slice_f64::<S, 8, false>(simd, n, stages, re, im, scr_re, scr_im, tw_buf)
+        }
+        (8, true) => {
+            run_stage_slice_f64::<S, 8, true>(simd, n, stages, re, im, scr_re, scr_im, tw_buf)
+        }
+        _ => super::f64_scalar::mixed_cfft_f64_scalar_in_place(
+            &plan.factor_plan,
+            re,
+            im,
+            scr_re,
+            scr_im,
+            inv,
+        ),
+    }
+}
+
 /// SIMD-accelerated mixed-radix Stockham DIT in-place (`f64`).
 #[fearless_simd_macros::simd]
 pub(crate) fn mixed_cfft_f64_simd_in_place<S: Simd>(
@@ -437,13 +461,26 @@ pub(crate) fn mixed_cfft_f64_simd_in_place<S: Simd>(
     ) else {
         return;
     };
+    let stages = plan.stages();
     match (S::f64s::LEN, inv) {
-        (2, false) => run_stages_f64::<S, 2, false>(simd, plan, re, im, scr_re, scr_im),
-        (2, true) => run_stages_f64::<S, 2, true>(simd, plan, re, im, scr_re, scr_im),
-        (4, false) => run_stages_f64::<S, 4, false>(simd, plan, re, im, scr_re, scr_im),
-        (4, true) => run_stages_f64::<S, 4, true>(simd, plan, re, im, scr_re, scr_im),
-        (8, false) => run_stages_f64::<S, 8, false>(simd, plan, re, im, scr_re, scr_im),
-        (8, true) => run_stages_f64::<S, 8, true>(simd, plan, re, im, scr_re, scr_im),
+        (2, false) => {
+            run_stage_slice_f64::<S, 2, false>(simd, n, stages, re, im, scr_re, scr_im, None)
+        }
+        (2, true) => {
+            run_stage_slice_f64::<S, 2, true>(simd, n, stages, re, im, scr_re, scr_im, None)
+        }
+        (4, false) => {
+            run_stage_slice_f64::<S, 4, false>(simd, n, stages, re, im, scr_re, scr_im, None)
+        }
+        (4, true) => {
+            run_stage_slice_f64::<S, 4, true>(simd, n, stages, re, im, scr_re, scr_im, None)
+        }
+        (8, false) => {
+            run_stage_slice_f64::<S, 8, false>(simd, n, stages, re, im, scr_re, scr_im, None)
+        }
+        (8, true) => {
+            run_stage_slice_f64::<S, 8, true>(simd, n, stages, re, im, scr_re, scr_im, None)
+        }
         _ => super::f64_scalar::mixed_cfft_f64_scalar_in_place(plan, re, im, scr_re, scr_im, inv),
     }
 }

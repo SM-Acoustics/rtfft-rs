@@ -6,7 +6,7 @@
 
 extern crate std;
 
-use super::{rfft_forward_aosoa8, rfft_inverse_aosoa8};
+use super::{cfft_aosoa_f32, rfft_forward_aosoa8, rfft_inverse_aosoa8};
 use core::f64::consts::PI;
 use fearless_simd::{Fallback, Level, Simd, dispatch};
 use std::{println, vec, vec::Vec};
@@ -135,4 +135,82 @@ fn aosoa8_matches_f64_oracle_all_sizes() {
     let rom = crate::RtFft::rom_bytes();
     println!("AoSoA-8 ROM {rom} B fallback (fwd_snr_min, inv_snr_min, parseval_max) = {fb:?}");
     println!("AoSoA-8 {level:?} (fwd_snr_min, inv_snr_min, parseval_max) = {best:?}");
+}
+
+fn cfft_oracle_f64(re_in: &[f32], im_in: &[f32]) -> (Vec<f64>, Vec<f64>) {
+    let n = re_in.len();
+    let bits = n.trailing_zeros();
+    let mut re = vec![0.0f64; n];
+    let mut im = vec![0.0f64; n];
+    for i in 0..n {
+        let j = i.reverse_bits() >> (usize::BITS - bits);
+        re[j] = f64::from(re_in[i]);
+        im[j] = f64::from(im_in[i]);
+    }
+    let mut half = 1;
+    while half < n {
+        let ang = -PI / half as f64;
+        for base in (0..n).step_by(2 * half) {
+            for j in 0..half {
+                let (si, co) = (ang * j as f64).sin_cos();
+                let (i0, i1) = (base + j, base + j + half);
+                let tr = re[i1] * co - im[i1] * si;
+                let ti = re[i1] * si + im[i1] * co;
+                re[i1] = re[i0] - tr;
+                im[i1] = im[i0] - ti;
+                re[i0] += tr;
+                im[i0] += ti;
+            }
+        }
+        half *= 2;
+    }
+    (re, im)
+}
+
+#[test]
+fn cfft_aosoa_f32_matches_oracle_w4_and_w8() {
+    let level = Level::try_detect().unwrap_or(Level::baseline());
+    dispatch!(level, simd => {
+        for &use_w8 in &[false, true] {
+            for log2n in 4..=13 {
+                let n = 1usize << log2n;
+                let in_re = signal(n, 0x1234_5678_u64 ^ n as u64);
+                let in_im = signal(n, 0x9ABC_DEF0_u64 ^ n as u64);
+                let (ref_re, ref_im) = cfft_oracle_f64(&in_re, &in_im);
+
+                let mut out_re = vec![f32::NAN; n];
+                let mut out_im = vec![f32::NAN; n];
+                let mut sc_lo = vec![f32::NAN; n];
+                let mut sc_hi = vec![f32::NAN; n];
+                cfft_aosoa_f32::<_, false, false>(
+                    simd, use_w8, &in_re, &in_im, &mut out_re, &mut out_im, &mut sc_lo, &mut sc_hi, n, 1.0,
+                );
+                let (mut sig, mut err) = (0.0f64, 0.0f64);
+                for k in 0..n {
+                    sig += ref_re[k].powi(2) + ref_im[k].powi(2);
+                    err += (f64::from(out_re[k]) - ref_re[k]).powi(2)
+                        + (f64::from(out_im[k]) - ref_im[k]).powi(2);
+                }
+                let snr = 10.0 * (sig / err).log10();
+                assert!(snr > 125.0, "cfft_aosoa fwd W8={use_w8} N={n} SNR={snr:.2} dB");
+
+                let mut rec_re = vec![f32::NAN; n];
+                let mut rec_im = vec![f32::NAN; n];
+                sc_lo.fill(f32::NAN);
+                sc_hi.fill(f32::NAN);
+                cfft_aosoa_f32::<_, true, true>(
+                    simd, use_w8, &out_re, &out_im, &mut rec_re, &mut rec_im, &mut sc_lo, &mut sc_hi,
+                    n, 1.0 / (n as f32),
+                );
+                let (mut rsig, mut rerr) = (0.0f64, 0.0f64);
+                for k in 0..n {
+                    let (ar, ai) = (f64::from(in_re[k]), f64::from(in_im[k]));
+                    rsig += ar * ar + ai * ai;
+                    rerr += (f64::from(rec_re[k]) - ar).powi(2) + (f64::from(rec_im[k]) - ai).powi(2);
+                }
+                let rsnr = 10.0 * (rsig / rerr).log10();
+                assert!(rsnr > 125.0, "cfft_aosoa inv W8={use_w8} N={n} SNR={rsnr:.2} dB");
+            }
+        }
+    });
 }

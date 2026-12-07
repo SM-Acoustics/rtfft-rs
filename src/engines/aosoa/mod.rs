@@ -30,6 +30,7 @@
 //! twiddle vector), so AoSoA-8 adds **0 B** of ROM. Under `compact-fft-rom` both widths
 //! synthesize `W^2` / `W^3` from the `16,388 B` quarter-wave table.
 
+mod cfft;
 mod lane4;
 mod lane8;
 mod pass0;
@@ -38,6 +39,8 @@ mod stage;
 #[cfg(test)]
 mod tests;
 mod vec;
+
+pub(crate) use cfft::cfft_aosoa_f32;
 
 #[cfg(any(
     test,

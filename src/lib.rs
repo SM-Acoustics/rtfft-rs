@@ -107,9 +107,9 @@ pub use fft::FftEngine;
 pub use fft::FftSize;
 pub use mixed_radix::{MAX_MIXED_RADIX_SIZE, is_smooth_235};
 #[cfg(feature = "f32")]
-pub use mixed_radix::{MixedCfftF32Plan, MixedRfftF32Plan};
+pub use mixed_radix::{MixedCfftF32Plan, MixedCfftF32WithTwiddles, MixedRfftF32Plan};
 #[cfg(feature = "f64")]
-pub use mixed_radix::{MixedCfftF64Plan, MixedRfftF64Plan};
+pub use mixed_radix::{MixedCfftF64Plan, MixedCfftF64WithTwiddles, MixedRfftF64Plan};
 #[cfg(feature = "q15")]
 pub use mixed_radix::{Q15MixedCfftPlan, Q15MixedRfftPlan};
 #[cfg(feature = "q31")]

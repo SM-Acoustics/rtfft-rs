@@ -5,9 +5,11 @@
 
 mod fwd;
 mod inv;
+mod split;
 
 pub(super) use fwd::{stockham_r4_pass0_time_aosoa, stockham_r8_pass0_time_aosoa};
 pub(super) use inv::{stockham_r4_pass0_aosoa_inv, stockham_r8_pass0_aosoa_inv};
+pub(super) use split::{stockham_r4_pass0_split_aosoa, stockham_r8_pass0_split_aosoa};
 
 use super::lane4::transpose_4x4;
 use fearless_simd::{Simd, f32x4, prelude::*};

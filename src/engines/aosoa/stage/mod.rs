@@ -5,8 +5,10 @@
 //! `stage_half_compact`, and `stockham_r4_stage_aosoa`).
 
 mod final_inv;
+mod final_soa;
 
 pub(super) use final_inv::stockham_r4_final_inv_interleave_aosoa;
+pub(super) use final_soa::stockham_r4_final_soa_aosoa;
 
 use super::lane4::{stage_s8_half_aosoa4, tw_s4, tw_s8};
 use super::lane8::stage_s4_half_aosoa8;
