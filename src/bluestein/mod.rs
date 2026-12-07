@@ -24,6 +24,8 @@ mod f32_plan;
 mod f64_plan;
 #[cfg(feature = "alloc")]
 mod owned;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod simd_ops;
 
 #[cfg(feature = "q15")]
 pub use bfp_plan::Q15BluesteinPlan;

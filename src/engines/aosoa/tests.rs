@@ -6,7 +6,7 @@
 
 extern crate std;
 
-use super::{cfft_aosoa_f32, rfft_forward_aosoa8, rfft_inverse_aosoa8};
+use super::{cfft_aosoa_f32, cfft_aosoa_f32_in_place, rfft_forward_aosoa8, rfft_inverse_aosoa8};
 use core::f64::consts::PI;
 use fearless_simd::{Fallback, Level, Simd, dispatch};
 use std::{println, vec, vec::Vec};
@@ -172,7 +172,7 @@ fn cfft_aosoa_f32_matches_oracle_w4_and_w8() {
     let level = Level::try_detect().unwrap_or(Level::baseline());
     dispatch!(level, simd => {
         for &use_w8 in &[false, true] {
-            for log2n in 4..=13 {
+            for log2n in 4..=14 {
                 let n = 1usize << log2n;
                 let in_re = signal(n, 0x1234_5678_u64 ^ n as u64);
                 let in_im = signal(n, 0x9ABC_DEF0_u64 ^ n as u64);
@@ -210,6 +210,43 @@ fn cfft_aosoa_f32_matches_oracle_w4_and_w8() {
                 }
                 let rsnr = 10.0 * (rsig / rerr).log10();
                 assert!(rsnr > 125.0, "cfft_aosoa inv W8={use_w8} N={n} SNR={rsnr:.2} dB");
+
+                // Verify in-place forward + inverse parity (`N = 16..=16384`).
+                let mut ip_re = in_re.clone();
+                let mut ip_im = in_im.clone();
+                sc_lo.fill(f32::NAN);
+                sc_hi.fill(f32::NAN);
+                cfft_aosoa_f32_in_place::<_, false, false>(
+                    simd, use_w8, &mut ip_re, &mut ip_im, &mut sc_lo, &mut sc_hi, n, 1.0,
+                );
+                let (mut isig, mut ierr) = (0.0f64, 0.0f64);
+                for k in 0..n {
+                    isig += ref_re[k].powi(2) + ref_im[k].powi(2);
+                    ierr += (f64::from(ip_re[k]) - ref_re[k]).powi(2)
+                        + (f64::from(ip_im[k]) - ref_im[k]).powi(2);
+                }
+                let isnr = 10.0 * (isig / ierr).log10();
+                assert!(isnr > 125.0, "cfft_aosoa_ip fwd W8={use_w8} N={n} SNR={isnr:.2} dB");
+                sc_lo.fill(f32::NAN);
+                sc_hi.fill(f32::NAN);
+                cfft_aosoa_f32_in_place::<_, true, true>(
+                    simd,
+                    use_w8,
+                    &mut ip_re,
+                    &mut ip_im,
+                    &mut sc_lo,
+                    &mut sc_hi,
+                    n,
+                    1.0 / (n as f32),
+                );
+                let (mut risig, mut rierr) = (0.0f64, 0.0f64);
+                for k in 0..n {
+                    let (ar, ai) = (f64::from(in_re[k]), f64::from(in_im[k]));
+                    risig += ar * ar + ai * ai;
+                    rierr += (f64::from(ip_re[k]) - ar).powi(2) + (f64::from(ip_im[k]) - ai).powi(2);
+                }
+                let risnr = 10.0 * (risig / rierr).log10();
+                assert!(risnr > 125.0, "cfft_aosoa_ip inv W8={use_w8} N={n} SNR={risnr:.2} dB");
             }
         }
     });

@@ -4,15 +4,14 @@
 //! Public `f64` power-of-two Complex FFT ([`CfftF64Plan`]) and Real FFT ([`RtFftF64Plan`]) plans.
 
 use crate::backend::Backend;
-use crate::cfft::four_step::{four_step_cfft_f64_scalar, four_step_cfft_f64_simd};
-use crate::cfft::{DIRECT_POW2_MAX, MAX_POW2_CFFT_LEN, four_step_factors, pow2_cfft_scratch_len};
+use crate::cfft::four_step::{
+    four_step_cfft_f64_ip_scalar, four_step_cfft_f64_ip_simd, four_step_cfft_f64_scalar,
+    four_step_cfft_f64_simd,
+};
+use crate::cfft::{DIRECT_POW2_MAX, MAX_POW2_CFFT_LEN, pow2_cfft_scratch_len};
 use crate::error::FftError;
 use crate::f64_fft::aosoa::{cfft_direct_f64_in_place_simd, cfft_direct_f64_simd};
 use crate::f64_fft::scalar::{cfft_direct_f64_in_place_scalar, cfft_direct_f64_scalar};
-use crate::transpose::{
-    transpose_tiled_f64, transpose_tiled_f64_scalar, transpose_twiddle_f64,
-    transpose_twiddle_f64_scalar,
-};
 use fearless_simd::{Simd, dispatch};
 use fearless_simd_macros::simd;
 
@@ -209,11 +208,7 @@ impl CfftF64Plan {
             });
         }
         if self.backend.is_scalar() || self.backend.level().is_fallback() {
-            if n <= DIRECT_POW2_MAX {
-                cfft_direct_f64_in_place_scalar::<INV>(re, im, scratch, n);
-            } else {
-                four_step_ip_f64_scalar::<INV>(re, im, scratch, n);
-            }
+            cfft_f64_ip_scalar::<INV>(re, im, scratch, n);
         } else {
             dispatch!(
                 self.backend.level(),
@@ -224,40 +219,33 @@ impl CfftF64Plan {
     }
 }
 
-fn four_step_ip_f64_scalar<const INV: bool>(
+#[inline(always)]
+pub(crate) fn cfft_f64_ip_scalar<const INV: bool>(
     re: &mut [f64],
     im: &mut [f64],
     scratch: &mut [f64],
     n: usize,
 ) {
-    let (n1, n2) = four_step_factors(n);
-    let (buf_re, rest) = scratch.split_at_mut(n);
-    let (buf_im, sub_sc) = rest.split_at_mut(n);
-    transpose_tiled_f64_scalar(&re[..n], buf_re, n1, n2);
-    transpose_tiled_f64_scalar(&im[..n], buf_im, n1, n2);
-    for r in 0..n2 {
-        let off = r * n1;
-        cfft_direct_f64_scalar::<INV>(
-            &buf_re[off..off + n1],
-            &buf_im[off..off + n1],
-            &mut re[off..off + n1],
-            &mut im[off..off + n1],
-            sub_sc,
-            n1,
-        );
+    if n <= DIRECT_POW2_MAX {
+        cfft_direct_f64_in_place_scalar::<INV>(re, im, scratch, n);
+    } else {
+        four_step_cfft_f64_ip_scalar::<INV>(re, im, scratch, n);
     }
-    transpose_twiddle_f64_scalar::<INV>(re, im, buf_re, buf_im, n2, n1);
-    for r in 0..n1 {
-        let off = r * n2;
-        cfft_direct_f64_in_place_scalar::<INV>(
-            &mut buf_re[off..off + n2],
-            &mut buf_im[off..off + n2],
-            sub_sc,
-            n2,
-        );
+}
+
+#[inline(always)]
+pub(crate) fn cfft_f64_ip_simd_body<S: Simd, const INV: bool>(
+    simd: S,
+    re: &mut [f64],
+    im: &mut [f64],
+    scratch: &mut [f64],
+    n: usize,
+) {
+    if n <= DIRECT_POW2_MAX {
+        cfft_direct_f64_in_place_simd::<S, INV>(simd, re, im, scratch, n);
+    } else {
+        four_step_cfft_f64_ip_simd::<S, INV>(simd, re, im, scratch, n);
     }
-    transpose_tiled_f64_scalar(buf_re, &mut re[..n], n1, n2);
-    transpose_tiled_f64_scalar(buf_im, &mut im[..n], n1, n2);
 }
 
 #[simd]
@@ -285,38 +273,5 @@ fn cfft_f64_ip_simd<S: Simd, const INV: bool>(
     scratch: &mut [f64],
     n: usize,
 ) {
-    if n <= DIRECT_POW2_MAX {
-        cfft_direct_f64_in_place_simd::<S, INV>(simd, re, im, scratch, n);
-    } else {
-        let (n1, n2) = four_step_factors(n);
-        let (buf_re, rest) = scratch.split_at_mut(n);
-        let (buf_im, sub_sc) = rest.split_at_mut(n);
-        transpose_tiled_f64(simd, &re[..n], buf_re, n1, n2);
-        transpose_tiled_f64(simd, &im[..n], buf_im, n1, n2);
-        for r in 0..n2 {
-            let off = r * n1;
-            cfft_direct_f64_simd::<S, INV>(
-                simd,
-                &buf_re[off..off + n1],
-                &buf_im[off..off + n1],
-                &mut re[off..off + n1],
-                &mut im[off..off + n1],
-                sub_sc,
-                n1,
-            );
-        }
-        transpose_twiddle_f64::<S, INV>(simd, re, im, buf_re, buf_im, n2, n1);
-        for r in 0..n1 {
-            let off = r * n2;
-            cfft_direct_f64_in_place_simd::<S, INV>(
-                simd,
-                &mut buf_re[off..off + n2],
-                &mut buf_im[off..off + n2],
-                sub_sc,
-                n2,
-            );
-        }
-        transpose_tiled_f64(simd, buf_re, &mut re[..n], n1, n2);
-        transpose_tiled_f64(simd, buf_im, &mut im[..n], n1, n2);
-    }
+    cfft_f64_ip_simd_body::<S, INV>(simd, re, im, scratch, n);
 }

@@ -11,9 +11,15 @@ mod f32_plan;
 mod f32_simd;
 #[cfg(any(feature = "f32", feature = "f64"))]
 pub(crate) mod four_step;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod four_step_col;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod four_step_scalar;
 
 #[cfg(feature = "f32")]
 pub use f32_plan::CfftF32Plan;
+#[cfg(feature = "f32")]
+pub(crate) use f32_plan::{cfft_f32_ip_scalar, cfft_f32_ip_simd_body};
 
 /// Direct Stockham threshold (`N <= 16384`); larger power-of-two lengths use Bailey Four-Step.
 pub(crate) const DIRECT_POW2_MAX: usize = 16_384;
