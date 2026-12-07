@@ -11,4 +11,5 @@ pub(crate) mod scalar;
 mod vec;
 
 pub use plan::CfftF64Plan;
+pub(crate) use plan::{cfft_f64_ip_scalar, cfft_f64_ip_simd_body};
 pub use rfft_plan::RtFftF64Plan;

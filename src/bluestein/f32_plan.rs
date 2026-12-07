@@ -4,10 +4,15 @@
 //! Allocation-free `f32` Bluestein arbitrary-length complex FFT plan (`feature = "f32"`).
 
 use crate::backend::Backend;
+use crate::bluestein::simd_ops::{
+    BluesteinCfft, bluestein_simd_exec, post_chirp_scalar, pre_chirp_scalar, spectral_mul_scalar,
+};
 use crate::bluestein::{bluestein_conv_len, chirp_phase_num};
-use crate::cfft::CfftF32Plan;
+use crate::cfft::{CfftF32Plan, cfft_f32_ip_scalar, cfft_f32_ip_simd_body};
 use crate::error::FftError;
 use crate::mixed_radix::trig_float::twiddle_f32_rational;
+use fearless_simd::{Simd, dispatch, f32x4, f32x8, f32x16, prelude::*};
+use fearless_simd_macros::simd;
 
 #[inline]
 fn check_buf(actual: usize, expected: usize) -> Result<(), FftError> {
@@ -143,6 +148,27 @@ impl BluesteinF32Plan {
         plan_buf: &[f32],
         scratch: &mut [f32],
     ) -> Result<(), FftError> {
+        self.run_in_place::<false>(re, im, plan_buf, scratch)
+    }
+
+    /// Inverse normalized (`1 / N`) Bluestein complex FFT in-place.
+    pub fn inverse_in_place(
+        &self,
+        re: &mut [f32],
+        im: &mut [f32],
+        plan_buf: &[f32],
+        scratch: &mut [f32],
+    ) -> Result<(), FftError> {
+        self.run_in_place::<true>(re, im, plan_buf, scratch)
+    }
+
+    fn run_in_place<const INV: bool>(
+        &self,
+        re: &mut [f32],
+        im: &mut [f32],
+        plan_buf: &[f32],
+        scratch: &mut [f32],
+    ) -> Result<(), FftError> {
         let n = self.len;
         let l = self.conv_len;
         check_buf(re.len(), n)?;
@@ -156,56 +182,31 @@ impl BluesteinF32Plan {
 
         let (a_buf, cfft_scr) = scratch[..self.scratch_len()].split_at_mut(2 * l);
         let (a_re, a_im) = a_buf.split_at_mut(l);
+        let scale = 1.0f32 / (n as f32);
 
-        for k in 0..n {
-            let (xr, xi) = (re[k], im[k]);
-            let (wr, wi) = (w_re[k], w_im[k]);
-            a_re[k] = xr * wr - xi * wi;
-            a_im[k] = xr * wi + xi * wr;
-        }
-        a_re[n..].fill(0.0);
-        a_im[n..].fill(0.0);
-
-        self.cfft.forward_in_place(a_re, a_im, cfft_scr)?;
-
-        // 4-mul FMA-friendly complex spectral product in f32.
-        for k in 0..l {
-            let (ar, ai) = (a_re[k], a_im[k]);
-            let (br, bi) = (b_re[k], b_im[k]);
-            a_re[k] = ar * br - ai * bi;
-            a_im[k] = ar * bi + ai * br;
-        }
-
-        self.cfft.inverse_in_place(a_re, a_im, cfft_scr)?;
-
-        for k in 0..n {
-            let (cr, ci) = (a_re[k], a_im[k]);
-            let (wr, wi) = (w_re[k], w_im[k]);
-            re[k] = cr * wr - ci * wi;
-            im[k] = cr * wi + ci * wr;
-        }
-        Ok(())
-    }
-
-    /// Inverse normalized (`1 / N`) Bluestein complex FFT in-place.
-    pub fn inverse_in_place(
-        &self,
-        re: &mut [f32],
-        im: &mut [f32],
-        plan_buf: &[f32],
-        scratch: &mut [f32],
-    ) -> Result<(), FftError> {
-        let n = self.len;
-        check_buf(re.len(), n)?;
-        check_buf(im.len(), n)?;
-        for v in im.iter_mut() {
-            *v = -*v;
-        }
-        self.forward_in_place(re, im, plan_buf, scratch)?;
-        let inv_n = 1.0f32 / (n as f32);
-        for (r, i) in re.iter_mut().zip(im.iter_mut()) {
-            *r *= inv_n;
-            *i = -(*i) * inv_n;
+        let backend = self.cfft.backend();
+        if backend.is_scalar() || backend.level().is_fallback() {
+            pre_chirp_scalar::<f32, INV>(re, im, w_re, w_im, a_re, a_im);
+            cfft_f32_ip_scalar::<false>(a_re, a_im, cfft_scr, l);
+            spectral_mul_scalar(a_re, a_im, b_re, b_im);
+            cfft_f32_ip_scalar::<true>(a_re, a_im, cfft_scr, l);
+            post_chirp_scalar::<f32, INV>(
+                &a_re[..n],
+                &a_im[..n],
+                w_re,
+                w_im,
+                re,
+                im,
+                scale,
+                -scale,
+            );
+        } else {
+            dispatch!(
+                backend.level(),
+                simd => bluestein_f32_simd::<_, INV>(
+                    simd, re, im, w_re, w_im, b_re, b_im, a_re, a_im, cfft_scr, scale, -scale
+                )
+            );
         }
         Ok(())
     }
@@ -248,5 +249,49 @@ impl BluesteinF32Plan {
         out_re.copy_from_slice(in_re);
         out_im.copy_from_slice(in_im);
         self.inverse_in_place(out_re, out_im, plan_buf, scratch)
+    }
+}
+
+struct F32BluesteinCfft;
+
+impl<S: Simd> BluesteinCfft<S, f32> for F32BluesteinCfft {
+    #[inline(always)]
+    fn exec_ip<const INV: bool>(
+        simd: S,
+        re: &mut [f32],
+        im: &mut [f32],
+        scratch: &mut [f32],
+        l: usize,
+    ) {
+        cfft_f32_ip_simd_body::<S, INV>(simd, re, im, scratch, l);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[simd]
+fn bluestein_f32_simd<S: Simd, const INV: bool>(
+    simd: S,
+    re: &mut [f32],
+    im: &mut [f32],
+    w_re: &[f32],
+    w_im: &[f32],
+    b_re: &[f32],
+    b_im: &[f32],
+    a_re: &mut [f32],
+    a_im: &mut [f32],
+    cfft_scr: &mut [f32],
+    scale: f32,
+    neg_scale: f32,
+) {
+    match S::f32s::LEN {
+        16 => bluestein_simd_exec::<S, f32x16<S>, f32, F32BluesteinCfft, 16, INV>(
+            simd, re, im, w_re, w_im, b_re, b_im, a_re, a_im, cfft_scr, scale, neg_scale,
+        ),
+        8 => bluestein_simd_exec::<S, f32x8<S>, f32, F32BluesteinCfft, 8, INV>(
+            simd, re, im, w_re, w_im, b_re, b_im, a_re, a_im, cfft_scr, scale, neg_scale,
+        ),
+        _ => bluestein_simd_exec::<S, f32x4<S>, f32, F32BluesteinCfft, 4, INV>(
+            simd, re, im, w_re, w_im, b_re, b_im, a_re, a_im, cfft_scr, scale, neg_scale,
+        ),
     }
 }

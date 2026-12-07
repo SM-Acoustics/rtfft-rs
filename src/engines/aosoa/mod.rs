@@ -40,7 +40,7 @@ mod stage;
 mod tests;
 mod vec;
 
-pub(crate) use cfft::cfft_aosoa_f32;
+pub(crate) use cfft::{cfft_aosoa_f32, cfft_aosoa_f32_in_place};
 
 #[cfg(any(
     test,
