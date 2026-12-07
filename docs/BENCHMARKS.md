@@ -63,12 +63,10 @@ PNG at 300 DPI plus SVG, rendered by `scripts/plot_bench.py`. The bands show min
   - Against KFR: 2,0x to 4,1x slower on x86 and 1,0x to 1,2x slower on the A78 up to `N = 4096`. At `N = 16384` the gap reaches 5,3x on Zen 5.
   - Against realfft: 1,1x to 3,4x slower.
   - At `N = 16384` on ARM64 the f64 RFFT leaves the L1d (16384 × 12 B per point, above 64 KiB): 2,5x slower than KFR on the A78, and 3,2x slower than PFFFT on the Kryo.
-- **f32 CFFT** (`CfftF32Plan`) against rustfft:
-  - x86 at `N = 1024..16384`: 1,4x to 2,0x slower on Zen 1 and 2,2x to 3,2x slower on AVX-512 hosts.
-  - x86 at `N = 65536`: 3,8x to 4,7x slower.
-  - ARM64 at `N = 1024..16384`: from 0,84 to 1,37, so close to even.
-  - ARM64 at `N = 65536`: 1,7x to 1,8x slower.
-  - The four-step region (`N >= 32768`) is where the gap widens on every platform.
+- **f32 CFFT (`CfftF32Plan`) and large Four-Step (`N >= 32768`, updated in PR #23 on A78, Zen 1, and EPYC 9V74; Kryo 460 Gold and EPYC 9V45/Xeon 8573C remain at earlier baseline)**: unifying `CfftF32Plan` (`N <= 16384`) onto `AoSoA` Stockham (with `0 B` extra ROM for `N = 16384` via `TW_W1`), splitting `direct` vs `four_step` `#[simd]` entry points, and replacing 3-transpose Six-Step with single-transpose Bailey Four-Step yields:
+  - **Cortex-A78 (`cpu7`)**: **1,76x to 2,81x** faster (`0,55` to `0,80` vs `rustfft`, beating `rustfft` across all `N = 64..65536`; at `N = 32768 / 65536`: `1163,8 -> 445,9 µs` and `2361,8 -> 959,7 µs`, `CfftF64Plan`: **1,55x to 1,82x** faster to `0,95`–`1,06` vs `rustfft`).
+  - **Ryzen 2300U (`Zen 1`)**: **1,79x to 3,34x** faster (`0,66` to `0,86` vs `rustfft` and faster than `KFR` for `N = 256..16384`; at `N = 32768 / 65536`: `1095,6 -> 354,9 µs` (`1,31` vs `rustfft`) and `2519,3 -> 753,2 µs` (`1,18` vs `rustfft`); `CfftF64Plan`: **1,46x to 1,54x** faster).
+  - **EPYC 9V74 (`CI AVX-512`)**: **2,21x to 3,77x** faster (`0,86` to `1,00` vs `rustfft` for `N = 256..2048, 16384`; at `N = 32768 / 65536`: `665,6 -> 211,3 µs` (`1,64` vs `rustfft`) and `1384,0 -> 457,2 µs` (`1,56` vs `rustfft`); `CfftF64Plan`: **1,38x to 1,49x** faster). Remaining AVX-512 `AoSoA-16` / `f64` `two_table` gaps are targeted in PR #24.
 
 ### 1.3 Arbitrary N and 2D
 
@@ -77,13 +75,14 @@ PNG at 300 DPI plus SVG, rendered by `scripts/plot_bench.py`. The bands show min
   - **Ryzen 2300U (`Zen 1`)**: `MixedCfftF32Plan` speeds up **6,1x to 8,2x** (`1,36` to `2,22` vs `rustfft`; faster than `KFR` across all five sizes at `0,43` to `0,98`). `MixedCfftF64Plan` speeds up **3,4x to 5,0x** (`1,28` to `2,04` vs `rustfft`; `0,88` to `1,15` vs `KFR`).
   - **Xeon Platinum 8573C (CI AVX-512)**: `MixedCfftF32Plan` speeds up **6,2x to 7,7x** (`1,84` to `2,81` vs `rustfft`; faster than `KFR` at `0,60` to `0,94`). `MixedCfftF64Plan` speeds up **3,7x to 4,4x** (`1,70` to `2,83` vs `rustfft`; `0,76` to `1,31` vs `KFR`).
   - Roundtrip SNR stays **129,4 to 134,9 dB** (`f32`) and **295,0 to 307,8 dB** (`f64`). On x86 at `N = 480..1920`, `pow2_len = 8..128` still hits per-row CFFT / small-N AVX-512 fallback overhead (addressed in PR #23/#24).
-- **Bluestein**:
-  - ARM64: `BluesteinF32Plan` is faster than rustfft (0,53 to 0,93 on Kryo and A78, except 1,02 at `N = 499` on Kryo) and roughly ties with KFR on the A78 (0,84 to 1,12).
-  - x86: about 2x slower than rustfft and 1,5x to 2,4x slower than KFR.
-- **2D C2C** (`Fft2dF32Plan`, `Normal`):
-  - A78: 10 % to 25 % faster than KFR at 32² to 256².
-  - x86: 1,4x to 2,1x slower on Zen 1 and 2,8x to 6,4x slower on AVX-512 hosts. The gap is largest at 32², where per-row overhead dominates.
-  - `Transposed` output is 4 % to 11 % faster than `Normal` on every platform.
+- **Bluestein (vectorized pre-chirp, spectral mul, and fused-`INV` post-chirp in one `dispatch!`, updated in PR #23)**:
+  - **Cortex-A78 (`cpu7`)**: `BluesteinF32Plan` speeds up **1,74x to 1,90x** (`0,43` to `0,59` vs `rustfft`; `0,54` to `0,77` vs `KFR`, faster than both across all four primes `127..2003`; Kryo 460 Gold baseline: `0,53` to `1,02` vs `rustfft`).
+  - **Ryzen 2300U (`Zen 1`)**: `BluesteinF32Plan` speeds up **1,82x to 2,86x** (`0,71` to `1,07` vs `rustfft`; `0,70` to `0,73` vs `KFR`, faster than `KFR` across all four primes).
+  - **EPYC 9V74 (`CI AVX-512`)**: `BluesteinF32Plan` speeds up **2,70x to 3,31x** (`0,69` to `1,35` vs `rustfft`, faster than `rustfft` at `127, 499, 2003`; `0,86` to `1,19` vs `KFR`).
+- **2D C2C (`Fft2dF32Plan`, updated in PR #23)**:
+  - **Cortex-A78 (`cpu7`)**: **1,64x to 2,59x** faster (`0,45` to `0,59` vs `KFR` `Normal`; `0,39` to `0,53` `Transposed` at `32²..256²`).
+  - **Ryzen 2300U (`Zen 1`)**: **1,61x to 2,69x** faster (`0,79` to `1,05` vs `KFR` `Normal`; `0,65` to `0,87` `Transposed`).
+  - **EPYC 9V74 (`CI AVX-512`)**: **2,15x to 2,91x** faster (`1,27` to `2,04` vs `KFR` `Normal`; `0,94` to `1,66` `Transposed`, beating `KFR` at `256²`).
 
 ### 1.4 Fixed point on application cores
 
