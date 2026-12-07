@@ -72,7 +72,11 @@ PNG at 300 DPI plus SVG, rendered by `scripts/plot_bench.py`. The bands show min
 
 ### 1.3 Arbitrary N and 2D
 
-- **Mixed radix f32 is the clearest regression.** `MixedCfftF32Plan` is 14x to 17x slower than rustfft on x86 and 5x to 8x slower on ARM64. It is also 2,5x to 9,5x slower than KFR, and `MixedCfftF64Plan` is about as fast as f32, which points at a scalar or strided inner loop and not at bandwidth. This is the next optimisation target.
+- **Mixed radix (updated in PR #22 on A78, Zen 1 and Xeon 8573C; Kryo 460 Gold and EPYC 9V45/9V74 remain at PR #21 baseline)**: reordering Cooley-Tukey to execute `3` and `5` stages first (`odd_len * pow2_len`), dispatching the power-of-two tail to AoSoA Stockham, vectorizing small-width transposes and R3/R5 stages, and using a 16-step re-anchored twiddle recurrence (with optional caller-owned `with_twiddle_buf`) yields:
+  - **Cortex-A78 (`cpu7`)**: `MixedCfftF32Plan` speeds up **5,2x to 6,3x** (`0,62` to `1,26` vs `rustfft`, faster than `rustfft` at `N = 960, 1000, 1920, 3072`; `0,47` to `0,84` vs `KFR`). `MixedCfftF64Plan` speeds up **2,6x to 4,1x** (`0,58` to `1,33` vs `rustfft`; `0,86` to `0,94` vs `KFR`).
+  - **Ryzen 2300U (`Zen 1`)**: `MixedCfftF32Plan` speeds up **6,1x to 8,2x** (`1,36` to `2,22` vs `rustfft`; faster than `KFR` across all five sizes at `0,43` to `0,98`). `MixedCfftF64Plan` speeds up **3,4x to 5,0x** (`1,28` to `2,04` vs `rustfft`; `0,88` to `1,15` vs `KFR`).
+  - **Xeon Platinum 8573C (CI AVX-512)**: `MixedCfftF32Plan` speeds up **6,2x to 7,7x** (`1,84` to `2,81` vs `rustfft`; faster than `KFR` at `0,60` to `0,94`). `MixedCfftF64Plan` speeds up **3,7x to 4,4x** (`1,70` to `2,83` vs `rustfft`; `0,76` to `1,31` vs `KFR`).
+  - Roundtrip SNR stays **129,4 to 134,9 dB** (`f32`) and **295,0 to 307,8 dB** (`f64`). On x86 at `N = 480..1920`, `pow2_len = 8..128` still hits per-row CFFT / small-N AVX-512 fallback overhead (addressed in PR #23/#24).
 - **Bluestein**:
   - ARM64: `BluesteinF32Plan` is faster than rustfft (0,53 to 0,93 on Kryo and A78, except 1,02 at `N = 499` on Kryo) and roughly ties with KFR on the A78 (0,84 to 1,12).
   - x86: about 2x slower than rustfft and 1,5x to 2,4x slower than KFR.
