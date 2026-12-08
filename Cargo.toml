@@ -66,3 +66,8 @@ codegen-units = 1
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+[[test]]
+name = "no_alloc_rt"
+harness = false
+required-features = ["f32", "f64", "q31", "q15"]

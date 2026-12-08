@@ -28,6 +28,7 @@ jobs:
     with:
       test_feature_sets: '["--no-default-features --features q31", "--no-default-features --features q15", "--all-features"]'
       run_release_overflow_checks: true
+      no_alloc_test_name: "no_alloc_rt"
 
   embedded-fpu-guard:
     uses: SM-Acoustics/.github/.github/workflows/sm-rust-embedded-fpu-guard.yml@main
@@ -35,3 +36,11 @@ jobs:
       fpu_less_features: '["q31", "q15"]'
       fpu_features: "f32,compact-fft-rom"
       check_tree_isolation: true
+
+  asm-audit:
+    uses: SM-Acoustics/.github/.github/workflows/sm-rust-asm-audit.yml@main
+    with:
+      x86_features: "f32,f64"
+      check_eft: false
+      riscv_fpu_less_features: "q31"
+      max_stack_bytes: 512
