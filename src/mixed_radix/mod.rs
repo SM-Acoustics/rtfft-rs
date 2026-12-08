@@ -36,6 +36,8 @@ mod f64_ct;
 #[cfg(feature = "f64")]
 mod f64_ct_odd;
 #[cfg(feature = "f64")]
+mod f64_ct_odd_stage;
+#[cfg(feature = "f64")]
 mod f64_ct_small;
 #[cfg(feature = "f64")]
 mod f64_kernels;
@@ -51,6 +53,10 @@ mod f64_simd;
 mod q15_plan;
 #[cfg(feature = "q31")]
 mod q31_plan;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod simd_bands;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod stockham_io;
 #[cfg(any(feature = "q31", feature = "q15"))]
 pub(crate) mod trig_fixed;
 #[cfg(any(feature = "f32", feature = "f64"))]

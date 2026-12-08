@@ -4,6 +4,7 @@
 //! Scalar Stockham DIT mixed-radix (`2, 3, 4, 5`) stages in `f64` (`feature = "f64"`).
 
 use crate::mixed_radix::FactorPlan;
+use crate::mixed_radix::stockham_io::stockham_column;
 use crate::mixed_radix::trig_float::{K51_F64, S3_F64, S51_F64, S52_F64, twiddle_f64_rational};
 use crate::two_table::{TWO_TABLE_MAX_N, twiddle_pow2_f64};
 
@@ -37,21 +38,15 @@ pub(super) fn stage_r2_scalar_f64(
     let den = (2 * l) as u64;
     for p in p_start..l {
         let (wr, wi) = tw_f64(p as u64, den, inv);
-        for j in 0..m {
-            let i0 = j * l + p;
-            let i1 = (m + j) * l + p;
-            let (x0r, x0i) = (src_re[i0], src_im[i0]);
-            let (t1r, t1i) = if p == 0 {
-                (src_re[i1], src_im[i1])
+        let dst = (&mut *dst_re, &mut *dst_im);
+        stockham_column::<f64, 2>((src_re, src_im), dst, l, m, p, |[x0, x1]| {
+            let t1 = if p == 0 {
+                x1
             } else {
-                cmul_f64(src_re[i1], src_im[i1], wr, wi)
+                cmul_f64(x1.0, x1.1, wr, wi)
             };
-            let o0 = j * (2 * l) + p;
-            dst_re[o0] = x0r + t1r;
-            dst_im[o0] = x0i + t1i;
-            dst_re[o0 + l] = x0r - t1r;
-            dst_im[o0 + l] = x0i - t1i;
-        }
+            [(x0.0 + t1.0, x0.1 + t1.1), (x0.0 - t1.0, x0.1 - t1.1)]
+        });
     }
 }
 
@@ -71,32 +66,28 @@ pub(super) fn stage_r3_scalar_f64(
     for p in p_start..l {
         let (w1r, w1i) = tw_f64(p as u64, den, inv);
         let (w2r, w2i) = tw_f64((2 * p) as u64, den, inv);
-        for j in 0..m {
-            let i0 = j * l + p;
-            let i1 = (m + j) * l + p;
-            let i2 = (2 * m + j) * l + p;
-            let (x0r, x0i) = (src_re[i0], src_im[i0]);
-            let (x1r, x1i, x2r, x2i) = if p == 0 {
-                (src_re[i1], src_im[i1], src_re[i2], src_im[i2])
+        let dst = (&mut *dst_re, &mut *dst_im);
+        stockham_column::<f64, 3>((src_re, src_im), dst, l, m, p, |[x0, x1, x2]| {
+            let (x1, x2) = if p == 0 {
+                (x1, x2)
             } else {
-                let (a, b) = cmul_f64(src_re[i1], src_im[i1], w1r, w1i);
-                let (c, d) = cmul_f64(src_re[i2], src_im[i2], w2r, w2i);
-                (a, b, c, d)
+                (
+                    cmul_f64(x1.0, x1.1, w1r, w1i),
+                    cmul_f64(x2.0, x2.1, w2r, w2i),
+                )
             };
-            let t1r = x1r + x2r;
-            let t1i = x1i + x2i;
-            let m1r = x0r - 0.5 * t1r;
-            let m1i = x0i - 0.5 * t1i;
-            let m2r = s3 * (x1r - x2r);
-            let m2i = s3 * (x1i - x2i);
-            let o0 = j * (3 * l) + p;
-            dst_re[o0] = x0r + t1r;
-            dst_im[o0] = x0i + t1i;
-            dst_re[o0 + l] = m1r + m2i;
-            dst_im[o0 + l] = m1i - m2r;
-            dst_re[o0 + 2 * l] = m1r - m2i;
-            dst_im[o0 + 2 * l] = m1i + m2r;
-        }
+            let t1r = x1.0 + x2.0;
+            let t1i = x1.1 + x2.1;
+            let m1r = x0.0 - 0.5 * t1r;
+            let m1i = x0.1 - 0.5 * t1i;
+            let m2r = s3 * (x1.0 - x2.0);
+            let m2i = s3 * (x1.1 - x2.1);
+            [
+                (x0.0 + t1r, x0.1 + t1i),
+                (m1r + m2i, m1i - m2r),
+                (m1r - m2i, m1i + m2r),
+            ]
+        });
     }
 }
 
@@ -116,43 +107,28 @@ pub(super) fn stage_r4_scalar_f64(
         let (w1r, w1i) = tw_f64(p as u64, den, inv);
         let (w2r, w2i) = tw_f64((2 * p) as u64, den, inv);
         let (w3r, w3i) = tw_f64((3 * p) as u64, den, inv);
-        for j in 0..m {
-            let i0 = j * l + p;
-            let i1 = (m + j) * l + p;
-            let i2 = (2 * m + j) * l + p;
-            let i3 = (3 * m + j) * l + p;
-            let (x0r, x0i) = (src_re[i0], src_im[i0]);
-            let (x1r, x1i, x2r, x2i, x3r, x3i) = if p == 0 {
+        let dst = (&mut *dst_re, &mut *dst_im);
+        stockham_column::<f64, 4>((src_re, src_im), dst, l, m, p, |[x0, x1, x2, x3]| {
+            let (x1, x2, x3) = if p == 0 {
+                (x1, x2, x3)
+            } else {
                 (
-                    src_re[i1], src_im[i1], src_re[i2], src_im[i2], src_re[i3], src_im[i3],
+                    cmul_f64(x1.0, x1.1, w1r, w1i),
+                    cmul_f64(x2.0, x2.1, w2r, w2i),
+                    cmul_f64(x3.0, x3.1, w3r, w3i),
                 )
-            } else {
-                let (a, b) = cmul_f64(src_re[i1], src_im[i1], w1r, w1i);
-                let (c, d) = cmul_f64(src_re[i2], src_im[i2], w2r, w2i);
-                let (e, f) = cmul_f64(src_re[i3], src_im[i3], w3r, w3i);
-                (a, b, c, d, e, f)
             };
-            let (a0r, a0i) = (x0r + x2r, x0i + x2i);
-            let (a1r, a1i) = (x0r - x2r, x0i - x2i);
-            let (b0r, b0i) = (x1r + x3r, x1i + x3i);
-            let (b1r, b1i) = (x1r - x3r, x1i - x3i);
-            let o0 = j * (4 * l) + p;
-            dst_re[o0] = a0r + b0r;
-            dst_im[o0] = a0i + b0i;
-            dst_re[o0 + 2 * l] = a0r - b0r;
-            dst_im[o0 + 2 * l] = a0i - b0i;
-            if inv {
-                dst_re[o0 + l] = a1r - b1i;
-                dst_im[o0 + l] = a1i + b1r;
-                dst_re[o0 + 3 * l] = a1r + b1i;
-                dst_im[o0 + 3 * l] = a1i - b1r;
+            let (a0r, a0i) = (x0.0 + x2.0, x0.1 + x2.1);
+            let (a1r, a1i) = (x0.0 - x2.0, x0.1 - x2.1);
+            let (b0r, b0i) = (x1.0 + x3.0, x1.1 + x3.1);
+            let (b1r, b1i) = (x1.0 - x3.0, x1.1 - x3.1);
+            let (y1, y3) = if inv {
+                ((a1r - b1i, a1i + b1r), (a1r + b1i, a1i - b1r))
             } else {
-                dst_re[o0 + l] = a1r + b1i;
-                dst_im[o0 + l] = a1i - b1r;
-                dst_re[o0 + 3 * l] = a1r - b1i;
-                dst_im[o0 + 3 * l] = a1i + b1r;
-            }
-        }
+                ((a1r + b1i, a1i - b1r), (a1r - b1i, a1i + b1r))
+            };
+            [(a0r + b0r, a0i + b0i), y1, (a0r - b0r, a0i - b0i), y3]
+        });
     }
 }
 
@@ -175,32 +151,25 @@ pub(super) fn stage_r5_scalar_f64(
         let (w2r, w2i) = tw_f64((2 * p) as u64, den, inv);
         let (w3r, w3i) = tw_f64((3 * p) as u64, den, inv);
         let (w4r, w4i) = tw_f64((4 * p) as u64, den, inv);
-        for j in 0..m {
-            let i0 = j * l + p;
-            let i1 = (m + j) * l + p;
-            let i2 = (2 * m + j) * l + p;
-            let i3 = (3 * m + j) * l + p;
-            let i4 = (4 * m + j) * l + p;
-            let (x0r, x0i) = (src_re[i0], src_im[i0]);
-            let (x1r, x1i, x2r, x2i, x3r, x3i, x4r, x4i) = if p == 0 {
-                (
-                    src_re[i1], src_im[i1], src_re[i2], src_im[i2], src_re[i3], src_im[i3],
-                    src_re[i4], src_im[i4],
-                )
+        let dst = (&mut *dst_re, &mut *dst_im);
+        stockham_column::<f64, 5>((src_re, src_im), dst, l, m, p, |[x0, x1, x2, x3, x4]| {
+            let (x1, x2, x3, x4) = if p == 0 {
+                (x1, x2, x3, x4)
             } else {
-                let (a, b) = cmul_f64(src_re[i1], src_im[i1], w1r, w1i);
-                let (c, d) = cmul_f64(src_re[i2], src_im[i2], w2r, w2i);
-                let (e, f) = cmul_f64(src_re[i3], src_im[i3], w3r, w3i);
-                let (g, h) = cmul_f64(src_re[i4], src_im[i4], w4r, w4i);
-                (a, b, c, d, e, f, g, h)
+                (
+                    cmul_f64(x1.0, x1.1, w1r, w1i),
+                    cmul_f64(x2.0, x2.1, w2r, w2i),
+                    cmul_f64(x3.0, x3.1, w3r, w3i),
+                    cmul_f64(x4.0, x4.1, w4r, w4i),
+                )
             };
-            let (t1r, t1i) = (x1r + x4r, x1i + x4i);
-            let (t2r, t2i) = (x2r + x3r, x2i + x3i);
-            let (t3r, t3i) = (x1r - x4r, x1i - x4i);
-            let (t4r, t4i) = (x2r - x3r, x2i - x3i);
+            let (t1r, t1i) = (x1.0 + x4.0, x1.1 + x4.1);
+            let (t2r, t2i) = (x2.0 + x3.0, x2.1 + x3.1);
+            let (t3r, t3i) = (x1.0 - x4.0, x1.1 - x4.1);
+            let (t4r, t4i) = (x2.0 - x3.0, x2.1 - x3.1);
             let (t5r, t5i) = (t1r + t2r, t1i + t2i);
-            let m0r = x0r - 0.25 * t5r;
-            let m0i = x0i - 0.25 * t5i;
+            let m0r = x0.0 - 0.25 * t5r;
+            let m0i = x0.1 - 0.25 * t5i;
             let m1r = K51_F64 * (t1r - t2r);
             let m1i = K51_F64 * (t1i - t2i);
             let (r1r, r1i) = (m0r + m1r, m0i + m1i);
@@ -209,18 +178,14 @@ pub(super) fn stage_r5_scalar_f64(
             let q1i = s51 * t3i + s52 * t4i;
             let q2r = s52 * t3r - s51 * t4r;
             let q2i = s52 * t3i - s51 * t4i;
-            let o0 = j * (5 * l) + p;
-            dst_re[o0] = x0r + t5r;
-            dst_im[o0] = x0i + t5i;
-            dst_re[o0 + l] = r1r + q1i;
-            dst_im[o0 + l] = r1i - q1r;
-            dst_re[o0 + 4 * l] = r1r - q1i;
-            dst_im[o0 + 4 * l] = r1i + q1r;
-            dst_re[o0 + 2 * l] = r2r + q2i;
-            dst_im[o0 + 2 * l] = r2i - q2r;
-            dst_re[o0 + 3 * l] = r2r - q2i;
-            dst_im[o0 + 3 * l] = r2i + q2r;
-        }
+            [
+                (x0.0 + t5r, x0.1 + t5i),
+                (r1r + q1i, r1i - q1r),
+                (r2r + q2i, r2i - q2r),
+                (r2r - q2i, r2i + q2r),
+                (r1r - q1i, r1i + q1r),
+            ]
+        });
     }
 }
 

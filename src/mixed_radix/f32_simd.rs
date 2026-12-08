@@ -8,6 +8,7 @@ use super::f32_kernels::{TwStreamF32, cmul_dir_v, cmul_v, r3_bfly_v, r5_bfly_v};
 use super::f32_scalar::{
     stage_r2_scalar_f32, stage_r3_scalar_f32, stage_r4_scalar_f32, stage_r5_scalar_f32,
 };
+use super::simd_bands::prep_bands;
 use crate::mixed_radix::{FactorPlan, FloatFactorPlan};
 use fearless_simd::{Simd, prelude::*};
 
@@ -22,120 +23,6 @@ fn st_pair<S: Simd, const W: usize>(vr: S::f32s, vi: S::f32s, dr: &mut [f32], di
     vi.store_slice(di);
 }
 
-#[inline(always)]
-fn split_bands<const R: usize>(mut s: &[f32], stride: usize) -> Option<[&[f32]; R]> {
-    let mut out = [&[][..]; R];
-    for slot in &mut out {
-        let (head, tail) = s.split_at_checked(stride)?;
-        *slot = head;
-        s = tail;
-    }
-    Some(out)
-}
-
-#[inline(always)]
-fn split_win_mut<const R: usize, const W: usize>(
-    mut s: &mut [f32],
-    l: usize,
-    p_off: usize,
-) -> Option<[&mut [f32]; R]> {
-    let mut out = core::array::from_fn(|_| &mut [][..]);
-    for slot in &mut out {
-        let (head, tail) = s.split_at_mut_checked(l)?;
-        *slot = head
-            .split_at_mut_checked(p_off)?
-            .1
-            .split_at_mut_checked(W)?
-            .0;
-        s = tail;
-    }
-    Some(out)
-}
-
-struct Bands<'a, 'b, const R: usize> {
-    rl: usize,
-    sr: [&'a [f32]; R],
-    si: [&'a [f32]; R],
-    dr: &'b mut [f32],
-    di: &'b mut [f32],
-}
-
-#[inline(always)]
-fn take_win<'a, const W: usize>(s: &mut &'a [f32], l: usize, p_off: usize) -> Option<&'a [f32]> {
-    let (head, tail) = s.split_at_checked(l)?;
-    *s = tail;
-    head.split_at_checked(p_off)?
-        .1
-        .split_at_checked(W)
-        .map(|x| x.0)
-}
-
-impl<const R: usize> Bands<'_, '_, R> {
-    #[inline(always)]
-    fn for_each_group<const W: usize>(
-        &mut self,
-        l: usize,
-        p_off: usize,
-        mut f: impl FnMut([&[f32]; R], [&[f32]; R], [&mut [f32]; R], [&mut [f32]; R]),
-    ) {
-        let (mut s_re, mut s_im) = (self.sr, self.si);
-        let (mut dr, mut di) = (&mut *self.dr, &mut *self.di);
-        while let (Some((dor, dr_r)), Some((doi, di_r))) = (
-            dr.split_at_mut_checked(self.rl),
-            di.split_at_mut_checked(self.rl),
-        ) {
-            dr = dr_r;
-            di = di_r;
-            let (mut r_re, mut r_im) = ([&[][..]; R], [&[][..]; R]);
-            for k in 0..R {
-                let (Some(wr), Some(wi)) = (
-                    take_win::<W>(&mut s_re[k], l, p_off),
-                    take_win::<W>(&mut s_im[k], l, p_off),
-                ) else {
-                    return;
-                };
-                r_re[k] = wr;
-                r_im[k] = wi;
-            }
-            let (Some(d_re), Some(d_im)) = (
-                split_win_mut::<R, W>(dor, l, p_off),
-                split_win_mut::<R, W>(doi, l, p_off),
-            ) else {
-                return;
-            };
-            f(r_re, r_im, d_re, d_im);
-        }
-    }
-}
-
-#[inline(always)]
-fn prep_bands<'a, 'b, const R: usize>(
-    src_re: &'a [f32],
-    src_im: &'a [f32],
-    dst_re: &'b mut [f32],
-    dst_im: &'b mut [f32],
-    l: usize,
-    m: usize,
-) -> Option<Bands<'a, 'b, R>> {
-    let (rl, ml) = (R.checked_mul(l)?, m.checked_mul(l)?);
-    let total = (l != 0 && m != 0).then(|| R.checked_mul(ml))??;
-    let (sr, si) = (
-        src_re.split_at_checked(total)?.0,
-        src_im.split_at_checked(total)?.0,
-    );
-    let (dr, di) = (
-        dst_re.split_at_mut_checked(total)?.0,
-        dst_im.split_at_mut_checked(total)?.0,
-    );
-    Some(Bands {
-        rl,
-        sr: split_bands(sr, ml)?,
-        si: split_bands(si, ml)?,
-        dr,
-        di,
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn stage_r2_simd_f32<S: Simd, const W: usize, const INV: bool>(
@@ -147,7 +34,7 @@ fn stage_r2_simd_f32<S: Simd, const W: usize, const INV: bool>(
     l: usize,
     m: usize,
 ) {
-    let Some(mut bands) = prep_bands::<2>(src_re, src_im, dst_re, dst_im, l, m) else {
+    let Some(mut bands) = prep_bands::<_, 2>(src_re, src_im, dst_re, dst_im, l, m) else {
         return;
     };
     let (n_chunks, den) = (l / W, bands.rl as u64);
@@ -180,7 +67,7 @@ fn stage_r3_simd_f32<S: Simd, const W: usize, const INV: bool, const CONJ_TBL: b
     m: usize,
     tw_odd: Option<&[f32]>,
 ) {
-    let Some(mut bands) = prep_bands::<3>(src_re, src_im, dst_re, dst_im, l, m) else {
+    let Some(mut bands) = prep_bands::<_, 3>(src_re, src_im, dst_re, dst_im, l, m) else {
         return;
     };
     let (n_chunks, den) = (l / W, bands.rl as u64);
@@ -221,7 +108,7 @@ fn stage_r4_simd_f32<S: Simd, const W: usize, const INV: bool>(
     l: usize,
     m: usize,
 ) {
-    let Some(mut bands) = prep_bands::<4>(src_re, src_im, dst_re, dst_im, l, m) else {
+    let Some(mut bands) = prep_bands::<_, 4>(src_re, src_im, dst_re, dst_im, l, m) else {
         return;
     };
     let (n_chunks, den) = (l / W, bands.rl as u64);
@@ -276,7 +163,7 @@ fn stage_r5_simd_f32<S: Simd, const W: usize, const INV: bool, const CONJ_TBL: b
     m: usize,
     tw_odd: Option<&[f32]>,
 ) {
-    let Some(mut bands) = prep_bands::<5>(src_re, src_im, dst_re, dst_im, l, m) else {
+    let Some(mut bands) = prep_bands::<_, 5>(src_re, src_im, dst_re, dst_im, l, m) else {
         return;
     };
     let (n_chunks, den) = (l / W, bands.rl as u64);
