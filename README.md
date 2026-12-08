@@ -5,9 +5,9 @@ SPDX-License-Identifier: MPL-2.0
 
 # `rtfft` (`rtfft-rs`)
 
-**Allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` FFT engine in pure Rust**: `f32` & `f64` SIMD (`fearless_simd 1.3.0`) and FPU-free fixed-point Block-Floating-Point `Q1.31` / `Q1.15` across **1D RFFT & CFFT** (power-of-two up to `N = 2^20`, 5-smooth mixed-radix `2^a 3^b 5^c`, and Bluestein arbitrary/prime lengths) plus **separable 2D & 3D** transforms.
+**`[UNDER DEVELOPMENT]`** **Allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` FFT engine in pure Rust**: `f32` & `f64` SIMD (`fearless_simd 1.3.0`) and FPU-free fixed-point Block-Floating-Point `Q1.31` / `Q1.15` across **1D RFFT & CFFT** (power-of-two up to `N = 2^20`, 5-smooth mixed-radix `2^a 3^b 5^c`, and Bluestein arbitrary/prime lengths) plus **separable 2D & 3D** transforms.
 
-Extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time audio plugins, embedded DSP firmware, FPU-less microcontrollers (ESP32-C6 / Cortex-M0), scientific computing, and partitioned convolvers share a single verified FFT crate with zero mandatory heap allocation.
+Originally extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) but now is a separate product and entirely general purpose FFT library, so real-time audio plugins, embedded DSP firmware, FPU-less microcontrollers (ESP32-C6 / Cortex-M0), scientific computing, and partitioned convolvers share a single verified FFT crate with zero mandatory heap allocation.
 
 ## Highlights
 
@@ -195,4 +195,8 @@ Full min/median tables (including `zldsp-fft`, Q1.31 Radix-4 BFP-32 benchmarks, 
 
 ## License
 
-Licensed under the [Mozilla Public License, version 2.0](LICENSE) (`MPL-2.0`).
+Licensed under the Mozilla Public License, version 2.0 ([`MPL-2.0`](./LICENSE)), a file-level copyleft: you may use `rtfft-rs` in any product, open or closed; if you distribute it you tell recipients where to get the source of its files, and if you modify one of its files you publish that modified file under the MPL. Files of your own that only use the crate stay yours.
+
+**Trademark Notice:** This license applies exclusively to the source code and does not grant any rights to use the name, acronym, logo, or visual identity of **SM Acoustics**. Derivative projects (*forks*) must use their own names and visual identities, and may not imply an official connection or endorsement without prior written authorization.
+
+Copyright© 2026 Salatiel Mangabeira Barbosa (SM Acoustics).
