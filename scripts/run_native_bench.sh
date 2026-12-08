@@ -81,6 +81,8 @@ if [ "$RUST" = 1 ]; then
     --manifest-path "$ROOT/Cargo.toml"
   run rust.log "$ROOT/target/release/bench_export" "${args[@]}" || status=$?
   cat "$WORK/rust.csv" >> "$TMP_CSV"
+  # Residual columns vs an mpmath 50-digit reference (bench_export only exports exact raw data).
+  [ -n "$SPECTRUM" ] && { python3 "$ROOT/scripts/gen_f64_golden.py" --spectrum "$SPECTRUM" || status=$?; }
 fi
 
 fetch "$WORK/pffft" "$PFFFT_REPO" "$PFFFT_REV"

@@ -250,6 +250,9 @@ def fig_arbitrary(rows, out_dir: Path) -> None:
 def fig_spectrum(spec, out_dir: Path) -> None:
     if not spec:
         return
+    if "f64_err_dbfs" not in spec[0]:
+        raise SystemExit("spectrum CSV has no *_err_dbfs columns: run "
+                         "`python3 scripts/gen_f64_golden.py --spectrum <csv>` first")
     fig, (top, bot) = plt.subplots(2, 1, figsize=(16, 10), sharex=True)
     x = [r["freq_norm"] for r in spec]
     top.plot(x, [r["f64_mag_dbfs"] for r in spec], color=SERIES["rtfft"][0], linewidth=1.5)
@@ -273,8 +276,8 @@ def fig_spectrum(spec, out_dir: Path) -> None:
                  ha="right", va="bottom", fontsize=12)
     bot.set_ylabel("|X - X_ref| (dBFS)")
     bot.set_xlabel("normalized frequency (cycles/sample)")
-    bot.set_title("Residual RMS (16-bin windows) vs f64 Neumaier DFT oracle of each format's own input",
-                  loc="left")
+    bot.set_title("Residual RMS (16-bin windows) vs mpmath 50-digit (~166-bit) DFT of each format's "
+                  "own input, |X - X_ref| formed at 50 digits", loc="left")
     bot.set_xlim(0, 0.5)
     for ax in (top, bot):
         ax.grid(True, linestyle="--")

@@ -11,10 +11,17 @@ Canonical sizes generated under `tests/golden/`:
 
 Each `.bin` file stores packed little-endian IEEE 754 `f64` arrays:
   [in_re (N), in_im (N), out_re (N), out_im (N)]
+
+`--spectrum CSV` instead adds the `{fmt}_err_dbfs` columns of the `04_spectral_noise_floor`
+figure to a `bench_export --spectrum-csv` file: `X_ref` is this 50-digit DFT of each format's
+own quantized input (`<stem>_input.csv`), and `|X_impl - X_ref|` is formed at `mp.dps = 50`
+before the conversion to dBFS, so the reference adds no `f64` rounding of its own.
 """
 
 from __future__ import annotations
 
+import argparse
+import csv
 import struct
 from pathlib import Path
 
@@ -108,7 +115,86 @@ def write_golden(path: Path, in_re: list[float], in_im: list[float], out_mp: lis
     print(f"wrote {path.name}: N={n}, {len(data)} bytes")
 
 
+SPECTRUM_FORMATS = ("f64", "q31", "f32", "q15")
+# Floor for exact-zero residuals (-400 dBFS), as in bench_export.
+DB_FLOOR = mp.mpf("1e-20")
+
+
+def spectrum_errors(spectrum_csv: Path) -> None:
+    """Writes `{fmt}_err_dbfs = 20 log10(2 |X_impl - X_ref| / N)` (X_ref at mp.dps = 50)."""
+    input_csv = spectrum_csv.with_name(f"{spectrum_csv.stem}_input.csv")
+    with input_csv.open(newline="", encoding="utf-8") as f:
+        inputs = list(csv.DictReader(f))
+    with spectrum_csv.open(newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        fields = [c for c in reader.fieldnames or [] if not c.endswith("_err_dbfs")]
+        rows = list(reader)
+    n = len(inputs)
+    assert n & (n - 1) == 0 and len(rows) == n // 2 + 1, (n, len(rows))
+    rms = {}
+    for fmt in SPECTRUM_FORMATS:
+        # float(str) is exact: bench_export prints the shortest round-trip representation.
+        x = [mp.mpc(mp.mpf(float(r[fmt])), 0) for r in inputs]
+        ref = fft_pow2_mp(x)
+        for k in (0, 1, 137, 409, n // 2):  # spot-check the radix-2 oracle against direct sums
+            direct = mp.fsum(v * mp.expjpi(mp.mpf(-2 * ((k * t) % n)) / n) for t, v in enumerate(x))
+            assert abs(direct - ref[k]) < mp.mpf("1e-40"), (fmt, k, abs(direct - ref[k]))
+        power = mp.mpf(0)
+        for k, row in enumerate(rows):
+            got = mp.mpc(mp.mpf(float(row[f"{fmt}_re"])), mp.mpf(float(row[f"{fmt}_im"])))
+            amp = 2 * abs(got - ref[k]) / n
+            power += amp**2
+            row[f"{fmt}_err_dbfs"] = f"{float(20 * mp.log10(max(amp, DB_FLOOR))):.4f}"
+        rms[fmt] = float(10 * mp.log10(max(power / len(rows), DB_FLOOR**2)))
+    fields += [f"{fmt}_err_dbfs" for fmt in SPECTRUM_FORMATS]
+    with spectrum_csv.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    print("RMS residual floor vs mpmath 50 dps (dBFS): "
+          + ", ".join(f"{k} {v:.2f}" for k, v in rms.items()))
+
+
+def check_stage_rom(gen_rs: Path) -> None:
+    """Asserts every `TW_R4_F64` entry (`OUT_DIR/f64_stage_tw_gen.rs`) is the RNE `f64` value."""
+    import math
+    import re
+
+    bits = re.findall(r"from_bits\(0x([0-9a-f]{16})\)", gen_rs.read_text(encoding="utf-8"))
+    vals = [struct.unpack("<d", int(h, 16).to_bytes(8, "little"))[0] for h in bits]
+    i, s, worst, bad = 0, 4, 0.0, 0
+    while s <= 4096:
+        for m, part in ((1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1)):
+            for k in range(s):
+                ang = 2 * mp.pi * m * k / (4 * s)
+                t = mp.cos(ang) if part == 0 else mp.sin(ang)
+                v = vals[i]
+                i += 1
+                if abs(t) < mp.mpf("1e-30"):
+                    bad += v != 0.0
+                    continue
+                worst = max(worst, float(abs(mp.mpf(v) - t) / math.ulp(float(t))))
+                bad += v != float(t)
+        s *= 2
+    assert i == len(vals), (i, len(vals))
+    print(f"TW_R4_F64: {i} entries, max error {worst:.4f} ulp, {bad} not correctly rounded")
+    assert bad == 0
+
+
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--spectrum", type=Path, metavar="CSV",
+                    help="add mpmath residual columns to a bench_export spectrum CSV")
+    ap.add_argument("--check-stage-rom", type=Path, metavar="GEN_RS",
+                    help="verify OUT_DIR/f64_stage_tw_gen.rs is correctly rounded")
+    args = ap.parse_args()
+    if args.check_stage_rom:
+        check_stage_rom(args.check_stage_rom)
+        return
+    if args.spectrum:
+        spectrum_errors(args.spectrum)
+        return
     repo = Path(__file__).resolve().parent.parent
     out_dir = repo / "tests" / "golden"
     out_dir.mkdir(parents=True, exist_ok=True)
