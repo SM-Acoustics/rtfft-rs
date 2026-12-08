@@ -6,6 +6,7 @@
 
 mod final_inv;
 mod final_soa;
+mod store_soa;
 
 pub(super) use final_inv::stockham_r4_final_inv_interleave_aosoa;
 pub(super) use final_soa::stockham_r4_final_soa_aosoa;
