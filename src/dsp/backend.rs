@@ -28,15 +28,10 @@ impl Backend {
         }
     }
 
-    /// Selects the fastest SIMD backend available and, on AVX2 hosts (without AVX-512), runs a
-    /// single process-cached (`OnceLock`) safe micro-probe at `N = 1024` comparing AoSoA-4 vs
-    /// AoSoA-8 (no CPUID, no `unsafe`).
+    /// Builds a backend from its parts; `Backend::auto_tuned()` (engine layer) decides `avx2_wide`.
     #[cfg(all(feature = "f32", feature = "std"))]
-    #[must_use]
     #[inline]
-    pub fn auto_tuned() -> Self {
-        let core = CoreBackend::auto();
-        let avx2_wide = crate::engine::rfft::f32::autotune::probe_avx2_wide(core.level());
+    pub(crate) const fn from_parts(core: CoreBackend, avx2_wide: bool) -> Self {
         Self { core, avx2_wide }
     }
 

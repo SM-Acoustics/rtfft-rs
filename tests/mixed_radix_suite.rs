@@ -158,7 +158,7 @@ fn load_golden_f64(bytes: &[u8], n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec
 #[cfg(feature = "f64")]
 #[test]
 fn f64_matches_50_digit_mpmath_golden_vectors() {
-    use rtfft::{CfftF64Plan, MixedCfftF64Plan};
+    use rtfft::f64::CfftPlan;
 
     let pow2_cases: &[(usize, &[u8])] = &[
         (64, include_bytes!("golden/cfft_f64_64.bin")),
@@ -167,7 +167,7 @@ fn f64_matches_50_digit_mpmath_golden_vectors() {
     ];
     for &(n, bytes) in pow2_cases {
         let (in_re, in_im, ref_re, ref_im) = load_golden_f64(bytes, n);
-        let plan = CfftF64Plan::new(n).unwrap();
+        let plan = CfftPlan::new(n).unwrap();
         let mut out_re = vec![0.0f64; n];
         let mut out_im = vec![0.0f64; n];
         let mut scratch = vec![0.0f64; plan.scratch_len()];
@@ -182,7 +182,7 @@ fn f64_matches_50_digit_mpmath_golden_vectors() {
     // Mixed-radix N = 480 against 50-digit mpmath golden vector
     let (in_re, in_im, ref_re, ref_im) =
         load_golden_f64(include_bytes!("golden/cfft_f64_480.bin"), 480);
-    let plan = MixedCfftF64Plan::new(480).unwrap();
+    let plan = rtfft::f64::MixedCfftPlan::new(480).unwrap();
     let mut out_re = vec![0.0f64; 480];
     let mut out_im = vec![0.0f64; 480];
     let mut scratch = vec![0.0f64; plan.scratch_len()];
@@ -197,14 +197,14 @@ fn f64_matches_50_digit_mpmath_golden_vectors() {
 #[cfg(feature = "f32")]
 #[test]
 fn mixed_radix_f32_cfft_and_rfft_even_and_odd_match_oracle() {
-    use rtfft::{Backend, FftError, MixedCfftF32Plan, MixedRfftF32Plan, is_smooth_235};
+    use rtfft::{Backend, FftError, is_smooth_235};
 
     assert!(!is_smooth_235(1));
     assert!(!is_smooth_235(7));
     assert!(!is_smooth_235(14));
     assert!(is_smooth_235(480) && is_smooth_235(75) && is_smooth_235(3072));
     assert_eq!(
-        MixedCfftF32Plan::new(14).unwrap_err(),
+        rtfft::f32::MixedCfftPlan::new(14).unwrap_err(),
         FftError::UnsupportedSize { size: 14 }
     );
 
@@ -222,7 +222,7 @@ fn mixed_radix_f32_cfft_and_rfft_even_and_odd_match_oracle() {
         let (ref_re, ref_im) = oracle_dft_neumaier(&in_re_exact, &in_im_exact);
 
         for backend in [Backend::scalar(), Backend::auto()] {
-            let plan = MixedCfftF32Plan::with_backend(n, backend).unwrap();
+            let plan = rtfft::f32::MixedCfftPlan::with_backend(n, backend).unwrap();
             let mut out_re = vec![0.0f32; n];
             let mut out_im = vec![0.0f32; n];
             let mut scr = vec![0.0f32; plan.scratch_len()];
@@ -253,7 +253,7 @@ fn mixed_radix_f32_cfft_and_rfft_even_and_odd_match_oracle() {
         }
 
         // Real FFT (both even and odd N)
-        let rplan = MixedRfftF32Plan::new(n).unwrap();
+        let rplan = rtfft::f32::MixedRfftPlan::new(n).unwrap();
         let bins = rplan.bins();
         let zeros = vec![0.0f64; n];
         let (rref_re, rref_im) = oracle_dft_neumaier(&in_re_exact, &zeros);
@@ -288,7 +288,7 @@ fn mixed_radix_f32_cfft_and_rfft_even_and_odd_match_oracle() {
 #[cfg(feature = "f64")]
 #[test]
 fn mixed_radix_f64_cfft_and_rfft_even_and_odd_exceed_290_db() {
-    use rtfft::{Backend, MixedCfftF64Plan, MixedRfftF64Plan};
+    use rtfft::Backend;
 
     let sizes = [
         2, 3, 5, 6, 9, 15, 25, 45, 75, 125, 480, 960, 1000, 1536, 1920, 3072,
@@ -300,7 +300,7 @@ fn mixed_radix_f64_cfft_and_rfft_even_and_odd_exceed_290_db() {
         let (ref_re, ref_im) = oracle_dft_neumaier(&in_re, &in_im);
 
         for backend in [Backend::scalar(), Backend::auto()] {
-            let plan = MixedCfftF64Plan::with_backend(n, backend).unwrap();
+            let plan = rtfft::f64::MixedCfftPlan::with_backend(n, backend).unwrap();
             let mut out_re = vec![0.0f64; n];
             let mut out_im = vec![0.0f64; n];
             let mut scr = vec![0.0f64; plan.scratch_len()];
@@ -326,7 +326,7 @@ fn mixed_radix_f64_cfft_and_rfft_even_and_odd_exceed_290_db() {
             );
         }
 
-        let rplan = MixedRfftF64Plan::new(n).unwrap();
+        let rplan = rtfft::f64::MixedRfftPlan::new(n).unwrap();
         let bins = rplan.bins();
         let zeros = vec![0.0f64; n];
         let (rref_re, rref_im) = oracle_dft_neumaier(&in_re, &zeros);
@@ -359,7 +359,6 @@ fn mixed_radix_f64_cfft_and_rfft_even_and_odd_exceed_290_db() {
 #[test]
 fn mixed_radix_q31_0dbfs_minus60dbfs_and_symmetric_saturation() {
     use rtfft::q31::{Q31_SCALE_F64, f64_to_q31};
-    use rtfft::{Q31MixedCfftPlan, Q31MixedRfftPlan};
 
     let sizes = [2, 3, 5, 15, 25, 75, 125, 480, 960, 1000, 1536, 1920, 3072];
     for &n in &sizes {
@@ -371,7 +370,7 @@ fn mixed_radix_q31_0dbfs_minus60dbfs_and_symmetric_saturation() {
             let in_im64: Vec<f64> = in_im_q.iter().map(|&v| v as f64 / Q31_SCALE_F64).collect();
             let (ref_re, ref_im) = oracle_dft_neumaier(&in_re64, &in_im64);
 
-            let cplan = Q31MixedCfftPlan::new(n).unwrap();
+            let cplan = rtfft::q31::MixedCfftPlan::new(n).unwrap();
             let mut re = in_re_q.clone();
             let mut im = in_im_q.clone();
             let mut scr = vec![0i32; cplan.scratch_len()];
@@ -400,7 +399,7 @@ fn mixed_radix_q31_0dbfs_minus60dbfs_and_symmetric_saturation() {
             );
 
             // Real FFT (even & odd N)
-            let rplan = Q31MixedRfftPlan::new(n).unwrap();
+            let rplan = rtfft::q31::MixedRfftPlan::new(n).unwrap();
             let bins = rplan.bins();
             let zeros = vec![0.0f64; n];
             let (rref_re, rref_im) = oracle_dft_neumaier(&in_re64, &zeros);
@@ -436,7 +435,7 @@ fn mixed_radix_q31_0dbfs_minus60dbfs_and_symmetric_saturation() {
     }
 
     // +6 dBFS symmetric saturation check (zero wrap-around)
-    let rplan = Q31MixedRfftPlan::new(75).unwrap();
+    let rplan = rtfft::q31::MixedRfftPlan::new(75).unwrap();
     let mut sp_re = vec![0i32; rplan.bins()];
     let mut sp_im = vec![0i32; rplan.bins()];
     let mut scr = vec![0i32; rplan.scratch_len()];
@@ -465,7 +464,6 @@ fn mixed_radix_q31_0dbfs_minus60dbfs_and_symmetric_saturation() {
 #[test]
 fn mixed_radix_q15_meets_explicit_g2_snr_and_lsb_floors() {
     use rtfft::q15::{Q15_SCALE_F64, f64_to_q15};
-    use rtfft::{Q15MixedCfftPlan, Q15MixedRfftPlan};
 
     let sizes = [2, 3, 5, 15, 25, 75, 125, 480, 960, 1000, 1536, 1920, 3072];
     for &n in &sizes {
@@ -478,7 +476,7 @@ fn mixed_radix_q15_meets_explicit_g2_snr_and_lsb_floors() {
             let in_im64: Vec<f64> = in_im_q.iter().map(|&v| v as f64 / Q15_SCALE_F64).collect();
             let (ref_re, ref_im) = oracle_dft_neumaier(&in_re64, &in_im64);
 
-            let cplan = Q15MixedCfftPlan::new(n).unwrap();
+            let cplan = rtfft::q15::MixedCfftPlan::new(n).unwrap();
             let mut re = in_re_q.clone();
             let mut im = in_im_q.clone();
             let mut scr = vec![0i32; cplan.scratch_len()];
@@ -525,7 +523,7 @@ fn mixed_radix_q15_meets_explicit_g2_snr_and_lsb_floors() {
             }
 
             // Real FFT (even & odd N)
-            let rplan = Q15MixedRfftPlan::new(n).unwrap();
+            let rplan = rtfft::q15::MixedRfftPlan::new(n).unwrap();
             let bins = rplan.bins();
             let zeros = vec![0.0f64; n];
             let (rref_re, rref_im) = oracle_dft_neumaier(&in_re64, &zeros);
@@ -583,7 +581,7 @@ fn mixed_radix_q15_meets_explicit_g2_snr_and_lsb_floors() {
 
     // 2. Pure sine 0 dBFS roundtrip >= 80 dB on even (480) and odd (75) sizes
     for &n in &[75usize, 480usize] {
-        let rplan = Q15MixedRfftPlan::new(n).unwrap();
+        let rplan = rtfft::q15::MixedRfftPlan::new(n).unwrap();
         let sine: Vec<i16> = (0..n)
             .map(|k| f64_to_q15(0.95 * (2.0 * PI * 7.0 * (k as f64) / (n as f64)).sin()))
             .collect();
@@ -608,7 +606,7 @@ fn mixed_radix_q15_meets_explicit_g2_snr_and_lsb_floors() {
     }
 
     // 3. +6 dBFS symmetric saturation check (zero wrap-around)
-    let rplan = Q15MixedRfftPlan::new(75).unwrap();
+    let rplan = rtfft::q15::MixedRfftPlan::new(75).unwrap();
     let mut sp_re = vec![0i16; rplan.bins()];
     let mut sp_im = vec![0i16; rplan.bins()];
     let mut scr = vec![0i32; rplan.scratch_len()];

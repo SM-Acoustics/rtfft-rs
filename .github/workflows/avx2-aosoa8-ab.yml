@@ -13,7 +13,7 @@ on:
     paths:
       - .github/workflows/avx2-aosoa8-ab.yml
       - crates/rtfft-bench/src/bin/aosoa8_ab.rs
-      - src/arch_policy.rs
+      - src/dsp/arch_policy.rs
 
 env:
   CARGO_TERM_COLOR: always

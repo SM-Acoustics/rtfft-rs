@@ -105,7 +105,7 @@ const PRIMES: &[usize] = &[17, 127, 257, 499, 1009, 2003];
 #[cfg(feature = "f64")]
 #[test]
 fn bluestein_f64_matches_50_digit_mpmath_and_primes() {
-    use rtfft::{Backend, BluesteinF64Plan};
+    use rtfft::Backend;
 
     // 1. 50-digit mpmath golden vector at prime N = 1009
     let bytes = include_bytes!("golden/cfft_f64_1009.bin");
@@ -119,7 +119,7 @@ fn bluestein_f64_matches_50_digit_mpmath_and_primes() {
         &vals[2 * n..3 * n],
         &vals[3 * n..4 * n],
     );
-    let plan = BluesteinF64Plan::new(n).unwrap();
+    let plan = rtfft::f64::BluesteinPlan::new(n).unwrap();
     let mut pbuf = vec![0.0f64; plan.plan_len()];
     let mut scr = vec![0.0f64; plan.scratch_len()];
     plan.init_plan_buf(&mut pbuf, &mut scr).unwrap();
@@ -140,7 +140,7 @@ fn bluestein_f64_matches_50_digit_mpmath_and_primes() {
         let (ore, oim) = oracle_dft_neumaier(&re, &im);
 
         for backend in [Backend::scalar(), Backend::auto()] {
-            let plan = BluesteinF64Plan::with_backend(p, backend).unwrap();
+            let plan = rtfft::f64::BluesteinPlan::with_backend(p, backend).unwrap();
             let mut pbuf = vec![0.0f64; plan.plan_len()];
             let mut scr = vec![0.0f64; plan.scratch_len()];
             plan.init_plan_buf(&mut pbuf, &mut scr).unwrap();
@@ -173,10 +173,10 @@ fn bluestein_f64_matches_50_digit_mpmath_and_primes() {
 #[cfg(feature = "f32")]
 #[test]
 fn bluestein_f32_primes_exceed_120_db_and_parseval() {
-    use rtfft::{Backend, BluesteinF32Plan, FftError};
+    use rtfft::{Backend, FftError};
 
     assert_eq!(
-        BluesteinF32Plan::new(1).unwrap_err(),
+        rtfft::f32::BluesteinPlan::new(1).unwrap_err(),
         FftError::UnsupportedSize { size: 1 }
     );
 
@@ -189,7 +189,7 @@ fn bluestein_f32_primes_exceed_120_db_and_parseval() {
         let (ore, oim) = oracle_dft_neumaier(&re64, &im64);
 
         for backend in [Backend::scalar(), Backend::auto()] {
-            let plan = BluesteinF32Plan::with_backend(p, backend).unwrap();
+            let plan = rtfft::f32::BluesteinPlan::with_backend(p, backend).unwrap();
             let mut pbuf = vec![0.0f32; plan.plan_len()];
             let mut scr = vec![0.0f32; plan.scratch_len()];
             plan.init_plan_buf(&mut pbuf, &mut scr).unwrap();
@@ -226,11 +226,10 @@ fn bluestein_f32_primes_exceed_120_db_and_parseval() {
 #[cfg(feature = "q31")]
 #[test]
 fn bluestein_q31_primes_exceed_140_db_and_symmetric_saturation() {
-    use rtfft::Q31BluesteinPlan;
     use rtfft::q31::{Q31_SCALE_F64, f64_to_q31};
 
     for &p in PRIMES {
-        let plan = Q31BluesteinPlan::new(p).unwrap();
+        let plan = rtfft::q31::BluesteinPlan::new(p).unwrap();
         let mut pbuf = vec![0i32; plan.plan_len()];
         let mut scr = vec![0i32; plan.scratch_len()];
         plan.init_plan_buf(&mut pbuf, &mut scr).unwrap();
@@ -271,7 +270,7 @@ fn bluestein_q31_primes_exceed_140_db_and_symmetric_saturation() {
     }
 
     // +6 dBFS symmetric saturation check (0 wrap-around) at prime N = 127
-    let plan = Q31BluesteinPlan::new(127).unwrap();
+    let plan = rtfft::q31::BluesteinPlan::new(127).unwrap();
     let mut pbuf = vec![0i32; plan.plan_len()];
     let mut scr = vec![0i32; plan.scratch_len()];
     plan.init_plan_buf(&mut pbuf, &mut scr).unwrap();
@@ -300,11 +299,10 @@ fn bluestein_q31_primes_exceed_140_db_and_symmetric_saturation() {
 #[cfg(feature = "q15")]
 #[test]
 fn bluestein_q15_primes_meet_explicit_g2_floors() {
-    use rtfft::Q15BluesteinPlan;
     use rtfft::q15::{Q15_SCALE_F64, f64_to_q15};
 
     for &p in PRIMES {
-        let plan = Q15BluesteinPlan::new(p).unwrap();
+        let plan = rtfft::q15::BluesteinPlan::new(p).unwrap();
         let mut pbuf = vec![0i32; plan.plan_len()];
         let mut scr = vec![0i32; plan.scratch_len()];
         plan.init_plan_buf(&mut pbuf, &mut scr).unwrap();
@@ -366,7 +364,7 @@ fn bluestein_q15_primes_meet_explicit_g2_floors() {
     }
 
     // 0 dBFS sine roundtrip >= 80 dB + +6 dBFS symmetric saturation at prime N = 257
-    let plan = Q15BluesteinPlan::new(257).unwrap();
+    let plan = rtfft::q15::BluesteinPlan::new(257).unwrap();
     let mut pbuf = vec![0i32; plan.plan_len()];
     let mut scr = vec![0i32; plan.scratch_len()];
     plan.init_plan_buf(&mut pbuf, &mut scr).unwrap();
@@ -418,7 +416,7 @@ fn bluestein_owned_alloc_wrappers_match_oracle() {
 
     #[cfg(feature = "f32")]
     {
-        let mut owned = rtfft::OwnedBluesteinF32::new(n).unwrap();
+        let mut owned = rtfft::f32::OwnedBluestein::new(n).unwrap();
         let mut re: Vec<f32> = re64.iter().map(|&v| v as f32).collect();
         let mut im: Vec<f32> = im64.iter().map(|&v| v as f32).collect();
         owned.forward_in_place(&mut re, &mut im).unwrap();
@@ -430,7 +428,7 @@ fn bluestein_owned_alloc_wrappers_match_oracle() {
 
     #[cfg(feature = "f64")]
     {
-        let mut owned = rtfft::OwnedBluesteinF64::new(n).unwrap();
+        let mut owned = rtfft::f64::OwnedBluestein::new(n).unwrap();
         let mut re = re64.clone();
         let mut im = im64.clone();
         owned.forward_in_place(&mut re, &mut im).unwrap();
@@ -442,7 +440,7 @@ fn bluestein_owned_alloc_wrappers_match_oracle() {
     #[cfg(feature = "q31")]
     {
         use rtfft::q31::{Q31_SCALE_F64, f64_to_q31};
-        let mut owned = rtfft::OwnedQ31Bluestein::new(n).unwrap();
+        let mut owned = rtfft::q31::OwnedBluestein::new(n).unwrap();
         let mut re: Vec<i32> = re64.iter().map(|&v| f64_to_q31(v)).collect();
         let mut im: Vec<i32> = im64.iter().map(|&v| f64_to_q31(v)).collect();
         let exp = owned.forward_in_place(&mut re, &mut im).unwrap();
@@ -456,7 +454,7 @@ fn bluestein_owned_alloc_wrappers_match_oracle() {
     #[cfg(feature = "q15")]
     {
         use rtfft::q15::{Q15_SCALE_F64, f64_to_q15};
-        let mut owned = rtfft::OwnedQ15Bluestein::new(n).unwrap();
+        let mut owned = rtfft::q15::OwnedBluestein::new(n).unwrap();
         let mut re: Vec<i16> = re64.iter().map(|&v| f64_to_q15(v)).collect();
         let mut im: Vec<i16> = im64.iter().map(|&v| f64_to_q15(v)).collect();
         let exp = owned.forward_in_place(&mut re, &mut im).unwrap();

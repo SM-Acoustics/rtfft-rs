@@ -5,11 +5,7 @@
 
 use crate::harness::{Case, Elem, Meta, roundtrip_flops, signal, snr_db};
 use realfft::RealFftPlanner;
-use rtfft::{
-    Backend, BluesteinF32Plan, BluesteinF64Plan, CfftF32Plan, CfftF64Plan, FftSize,
-    MixedCfftF32Plan, MixedCfftF64Plan, Q15FftPlan, Q31BluesteinPlan, Q31FftPlan, Q31MixedCfftPlan,
-    RtFftF64Plan, RtFftPlan,
-};
+use rtfft::{Backend, FftSize};
 use rtfft_bench::microfft_soa::MicrofftSoa;
 use rustfft::{FftNum, FftPlanner, num_complex::Complex};
 use std::hint::black_box;
@@ -74,7 +70,7 @@ pub fn cplx_case<T: Elem>(
 }
 
 fn rt_plan(label: &str, size: FftSize, backend: Backend) -> Built {
-    let plan = RtFftPlan::with_backend(size, backend);
+    let plan = rtfft::f32::RfftPlan::with_backend(size, backend);
     let (mut re, mut im, mut sc) = (
         vec![0.0; plan.bins()],
         vec![0.0; plan.bins()],
@@ -91,7 +87,7 @@ fn rt_plan(label: &str, size: FftSize, backend: Backend) -> Built {
 }
 
 fn rt_f64(n: usize) -> Built {
-    let plan = RtFftF64Plan::new(n).map_err(|e| format!("RtFftF64Plan N={n}: {e:?}"))?;
+    let plan = rtfft::f64::RfftPlan::new(n).map_err(|e| format!("RtFftF64Plan N={n}: {e:?}"))?;
     let (mut re, mut im, mut sc) = (
         vec![0.0; plan.bins()],
         vec![0.0; plan.bins()],
@@ -158,7 +154,7 @@ fn microfft(size: FftSize) -> Built {
 }
 
 fn q31_rfft(size: FftSize) -> Built {
-    let plan = Q31FftPlan::new(size).map_err(|e| format!("Q31FftPlan: {e:?}"))?;
+    let plan = rtfft::q31::RfftPlan::new(size).map_err(|e| format!("Q31FftPlan: {e:?}"))?;
     let (mut re, mut im) = (vec![0i32; plan.bins()], vec![0i32; plan.bins()]);
     let mut sc = vec![0i32; plan.forward_scratch_len().max(plan.inverse_scratch_len())];
     real_case::<i32>(
@@ -171,7 +167,7 @@ fn q31_rfft(size: FftSize) -> Built {
 }
 
 fn q15_rfft(size: FftSize) -> Built {
-    let plan = Q15FftPlan::new(size).map_err(|e| format!("Q15FftPlan: {e:?}"))?;
+    let plan = rtfft::q15::RfftPlan::new(size).map_err(|e| format!("Q15FftPlan: {e:?}"))?;
     let (mut re, mut im) = (vec![0i16; plan.bins()], vec![0i16; plan.bins()]);
     let mut sc = vec![0i32; plan.scratch_len()];
     real_case::<i16>(
@@ -276,15 +272,28 @@ macro_rules! bluestein_float {
 /// `cfft_pow2` cases (`N = 64 ..= 65536`).
 pub fn cfft_pow2(n: usize) -> Vec<Built> {
     vec![
-        split_float!(f32, CfftF32Plan::new(n), "CfftF32Plan", "cfft_pow2", n),
-        split_float!(f64, CfftF64Plan::new(n), "CfftF64Plan", "cfft_pow2", n),
+        split_float!(
+            f32,
+            rtfft::f32::CfftPlan::new(n),
+            "CfftF32Plan",
+            "cfft_pow2",
+            n
+        ),
+        split_float!(
+            f64,
+            rtfft::f64::CfftPlan::new(n),
+            "CfftF64Plan",
+            "cfft_pow2",
+            n
+        ),
         rustfft_case::<f32>("cfft_pow2", n),
         rustfft_case::<f64>("cfft_pow2", n),
     ]
 }
 
 fn q31_mixed(n: usize) -> Built {
-    let p = Q31MixedCfftPlan::new(n).map_err(|e| format!("Q31MixedCfftPlan N={n}: {e:?}"))?;
+    let p =
+        rtfft::q31::MixedCfftPlan::new(n).map_err(|e| format!("Q31MixedCfftPlan N={n}: {e:?}"))?;
     let mut sc = vec![0i32; p.scratch_len()];
     cplx_case::<i32>(
         meta::<i32>("Q31MixedCfftPlan", "mixed_radix", "BFP-32", n),
@@ -300,14 +309,14 @@ pub fn mixed_radix(n: usize) -> Vec<Built> {
     vec![
         split_float!(
             f32,
-            MixedCfftF32Plan::new(n),
+            rtfft::f32::MixedCfftPlan::new(n),
             "MixedCfftF32Plan",
             "mixed_radix",
             n
         ),
         split_float!(
             f64,
-            MixedCfftF64Plan::new(n),
+            rtfft::f64::MixedCfftPlan::new(n),
             "MixedCfftF64Plan",
             "mixed_radix",
             n
@@ -319,7 +328,8 @@ pub fn mixed_radix(n: usize) -> Vec<Built> {
 }
 
 fn q31_bluestein(n: usize) -> Built {
-    let p = Q31BluesteinPlan::new(n).map_err(|e| format!("Q31BluesteinPlan N={n}: {e:?}"))?;
+    let p =
+        rtfft::q31::BluesteinPlan::new(n).map_err(|e| format!("Q31BluesteinPlan N={n}: {e:?}"))?;
     let mut sc = vec![0i32; p.scratch_len()];
     let mut pb = vec![0i32; p.plan_len()];
     p.init_plan_buf(&mut pb, &mut sc).unwrap();
@@ -335,8 +345,18 @@ fn q31_bluestein(n: usize) -> Built {
 /// `bluestein_prime` cases (`N = 127, 499, 1009, 2003`).
 pub fn bluestein_prime(n: usize) -> Vec<Built> {
     vec![
-        bluestein_float!(f32, BluesteinF32Plan::new(n), "BluesteinF32Plan", n),
-        bluestein_float!(f64, BluesteinF64Plan::new(n), "BluesteinF64Plan", n),
+        bluestein_float!(
+            f32,
+            rtfft::f32::BluesteinPlan::new(n),
+            "BluesteinF32Plan",
+            n
+        ),
+        bluestein_float!(
+            f64,
+            rtfft::f64::BluesteinPlan::new(n),
+            "BluesteinF64Plan",
+            n
+        ),
         q31_bluestein(n),
         rustfft_case::<f32>("bluestein_prime", n),
         rustfft_case::<f64>("bluestein_prime", n),

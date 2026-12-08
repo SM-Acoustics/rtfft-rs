@@ -14,7 +14,7 @@ use rtfft::__internal_bench::{
     soa_wide_inverse,
 };
 #[cfg(target_arch = "x86_64")]
-use rtfft::{Backend, FftSize, RtFftPlan};
+use rtfft::{Backend, FftSize, f32::RfftPlan};
 #[cfg(target_arch = "x86_64")]
 use std::time::Instant;
 
@@ -155,7 +155,7 @@ fn bench_rounds<S: Simd, const SOA_BASE: bool>(simd: S, t: &mut [[Vec<(f64, f64)
                     });
                     (f, i)
                 } else if k == 2 {
-                    let plan = RtFftPlan::with_backend(FftSize::ALL[i], auto);
+                    let plan = RfftPlan::with_backend(FftSize::ALL[i], auto);
                     let f = median_ns!(calls, {
                         plan.forward(&x, &mut sr, &mut si, &mut sc).unwrap();
                         std::hint::black_box(&sr);

@@ -22,13 +22,13 @@ mod f32;
 mod f64;
 #[cfg(feature = "alloc")]
 mod owned;
+#[cfg(feature = "q15")]
+mod q15;
+#[cfg(feature = "q31")]
+mod q31;
 #[cfg(any(feature = "f32", feature = "f64"))]
 pub(crate) mod simd_ops;
 
-#[cfg(feature = "q15")]
-pub use crate::engine::bluestein::bfp::plan::Q15BluesteinPlan;
-#[cfg(feature = "q31")]
-pub use crate::engine::bluestein::bfp::plan::Q31BluesteinPlan;
 #[cfg(feature = "f32")]
 pub use crate::engine::bluestein::f32::BluesteinF32Plan;
 #[cfg(feature = "f64")]
@@ -41,6 +41,10 @@ pub use crate::engine::bluestein::owned::OwnedBluesteinF64;
 pub use crate::engine::bluestein::owned::OwnedQ15Bluestein;
 #[cfg(all(feature = "alloc", feature = "q31"))]
 pub use crate::engine::bluestein::owned::OwnedQ31Bluestein;
+#[cfg(feature = "q15")]
+pub use crate::engine::bluestein::q15::Q15BluesteinPlan;
+#[cfg(feature = "q31")]
+pub use crate::engine::bluestein::q31::Q31BluesteinPlan;
 
 /// Exact integer quadratic phase numerator `(k * k) % (2 * n)` in `u128`, eliminating all
 /// floating-point precision loss for large `k^2` before multiplying by `pi / N`.

@@ -11,7 +11,21 @@
 
 extern crate std;
 
+use crate::dsp::backend::Backend;
 use fearless_simd::Level;
+use rtcore_dsp::Backend as CoreBackend;
+
+impl Backend {
+    /// Selects the fastest SIMD backend available and, on AVX2 hosts (without AVX-512), runs a
+    /// single process-cached (`OnceLock`) safe micro-probe at `N = 1024` comparing AoSoA-4 vs
+    /// AoSoA-8 (no CPUID, no `unsafe`).
+    #[must_use]
+    #[inline]
+    pub fn auto_tuned() -> Self {
+        let core = CoreBackend::auto();
+        Self::from_parts(core, probe_avx2_wide(core.level()))
+    }
+}
 
 /// Returns `true` if the host runs at `Level::Avx2` (not `Avx512`) and AoSoA-8 beats AoSoA-4
 /// by at least `3%` in a cached `N = 1024` roundtrip micro-probe.

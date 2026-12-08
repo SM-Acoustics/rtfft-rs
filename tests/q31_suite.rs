@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Metrological verification suite for `rtfft::q31` (`Q31FftPlan` + raw `Words32` `[i32]`/`[i16]`
+//! Metrological verification suite for `rtfft::q31` (`q31::RfftPlan` + raw `Words32` `[i32]`/`[i16]`
 //! monolithic and staged vs `f64` DFT oracle, Parseval identity, `-60 dBFS` headroom preservation,
 //! extreme Q1.31 inputs, and error contracts).
 
@@ -13,8 +13,8 @@ use rtfft::q31::raw::{
     scale_rne_sat, store_i64_to_i16,
 };
 use rtfft::q31::{
-    MAX_FFT_Q31_SIZE, MIN_FFT_Q31_SIZE, Q31_SCALE_F32, Q31_SCALE_F64, Q31_SHIFT, Q31FftPlan,
-    Q31StepState, f32_to_q31, f64_to_q31, fft_q31_rom_bytes, fft_q31_staged_steps,
+    MAX_FFT_Q31_SIZE, MIN_FFT_Q31_SIZE, Q31_SCALE_F32, Q31_SCALE_F64, Q31_SHIFT, RfftPlan,
+    StepState, f32_to_q31, f64_to_q31, fft_q31_rom_bytes, fft_q31_staged_steps,
     fft_q31_supports_size, irfft_q31_bfp_step_with_scratch, irfft_q31_bfp_with_scratch,
     irfft_q31_scratch_len_i32, q31_to_f32, q31_to_f64, rfft_q31_bfp_step_with_scratch,
     rfft_q31_bfp_with_scratch, rfft_q31_scratch_len_i32, round_even_sat_q31_from_i64, sat_q31_sym,
@@ -81,10 +81,10 @@ const fn assert_plan_traits<T: Send + Sync + Copy + Clone>() {}
 
 #[test]
 fn q31_plan_ergonomics_and_capability_contract() {
-    assert_plan_traits::<Q31FftPlan>();
-    assert_plan_traits::<Q31StepState>();
+    assert_plan_traits::<RfftPlan>();
+    assert_plan_traits::<StepState>();
 
-    const CONST_PLAN: Q31FftPlan = match Q31FftPlan::new(FftSize::N256) {
+    const CONST_PLAN: RfftPlan = match RfftPlan::new(FftSize::N256) {
         Ok(p) => p,
         Err(_) => panic!("N256 must be supported"),
     };
@@ -95,7 +95,7 @@ fn q31_plan_ergonomics_and_capability_contract() {
     assert_eq!(CONST_PLAN.forward_scratch_len(), 258);
     assert_eq!(CONST_PLAN.inverse_scratch_len(), 514);
     assert_eq!(CONST_PLAN.steps(), 5);
-    assert_eq!(Q31FftPlan::rom_bytes(), 2_052);
+    assert_eq!(RfftPlan::rom_bytes(), 2_052);
     assert_eq!(fft_q31_rom_bytes(), 2_052);
 
     assert_eq!(MIN_FFT_Q31_SIZE, 64);
@@ -112,7 +112,7 @@ fn q31_plan_ergonomics_and_capability_contract() {
         assert_eq!(rfft_q31_scratch_len_i32(size), size.len() + 2);
         assert_eq!(irfft_q31_scratch_len_i32(size), 2 * size.len() + 2);
         if supported {
-            let plan = Q31FftPlan::new(size).unwrap();
+            let plan = RfftPlan::new(size).unwrap();
             assert_eq!(plan.len(), size.len());
             assert_eq!(plan.bins(), size.bins());
             assert_eq!(plan.forward_scratch_len(), size.len() + 2);
@@ -120,7 +120,7 @@ fn q31_plan_ergonomics_and_capability_contract() {
             assert_eq!(plan.steps(), expected_steps);
         } else {
             assert_eq!(
-                Q31FftPlan::new(size),
+                RfftPlan::new(size),
                 Err(FftError::UnsupportedSize { size: size.len() })
             );
         }
@@ -131,7 +131,7 @@ fn q31_plan_ergonomics_and_capability_contract() {
 fn q31_oracle_snr_parseval_and_roundtrip_all_sizes() {
     let mut seed = 0x51A7_900D_u64;
     for &size in &SUPPORTED_SIZES {
-        let plan = Q31FftPlan::new(size).unwrap();
+        let plan = RfftPlan::new(size).unwrap();
         let n = plan.len();
         let bins = plan.bins();
         let mut spec_re = vec![0i32; bins];
@@ -220,7 +220,7 @@ fn q31_oracle_snr_parseval_and_roundtrip_all_sizes() {
 fn q31_staged_matches_monolithic_and_words32_i16_bit_identical_all_sizes() {
     let mut seed = 0xBEEF_CAFE_u64;
     for &size in &SUPPORTED_SIZES {
-        let plan = Q31FftPlan::new(size).unwrap();
+        let plan = RfftPlan::new(size).unwrap();
         let n = plan.len();
         let bins = plan.bins();
         let steps = plan.steps();
@@ -247,13 +247,13 @@ fn q31_staged_matches_monolithic_and_words32_i16_bit_identical_all_sizes() {
                 .inverse(&re_m, &im_m, exp_m, &mut out_m, &mut sc_m)
                 .unwrap();
 
-            // Staged via Q31FftPlan::forward_step / inverse_step with empty slices off-boundary.
+            // Staged via q31::RfftPlan::forward_step / inverse_step with empty slices off-boundary.
             let mut re_s = vec![0i32; bins];
             let mut im_s = vec![0i32; bins];
             let mut out_s = vec![0i32; n];
             let mut sc_s = vec![0i32; plan.inverse_scratch_len()];
 
-            let mut fstate = Q31StepState::new();
+            let mut fstate = StepState::new();
             let mut exp_s = None;
             for step in 0..steps {
                 let t_in: &[i32] = if step == 0 { sig } else { &[] };
@@ -275,7 +275,7 @@ fn q31_staged_matches_monolithic_and_words32_i16_bit_identical_all_sizes() {
             assert_eq!(re_s, re_m, "N={n} {label} spec_re mismatch");
             assert_eq!(im_s, im_m, "N={n} {label} spec_im mismatch");
 
-            let mut istate = Q31StepState::new();
+            let mut istate = StepState::new();
             let mut sats_s = None;
             for step in 0..steps {
                 let (sr, si): (&[i32], &[i32]) = if step == 0 {
@@ -303,8 +303,8 @@ fn q31_staged_matches_monolithic_and_words32_i16_bit_identical_all_sizes() {
             // Packed `&mut [i16]` (`Words32`) bit-exact parity with `&mut [i32]`.
             let mut buf32 = vec![0i32; q31_irfft_words(n)];
             let mut buf16 = vec![0i16; 2 * q31_irfft_words(n)];
-            let mut st32 = Q31StepState::new();
-            let mut st16 = Q31StepState::new();
+            let mut st32 = StepState::new();
+            let mut st16 = StepState::new();
             let (mut e32, mut e16) = (None, None);
             for step in 0..q31_fft_steps(n) {
                 e32 = q31_rfft_step(n, step, |i| sig[i], -31, &mut buf32[..], &mut st32);
@@ -318,8 +318,8 @@ fn q31_staged_matches_monolithic_and_words32_i16_bit_identical_all_sizes() {
             let e_int = e32.unwrap();
             let mut it32 = None;
             let mut it16 = None;
-            let mut ist32 = Q31StepState::new();
-            let mut ist16 = Q31StepState::new();
+            let mut ist32 = StepState::new();
+            let mut ist16 = StepState::new();
             for step in 0..q31_fft_steps(n) {
                 it32 = q31_irfft_step(n, step, e_int, &mut buf32[..], &mut ist32);
                 it16 = q31_irfft_step(n, step, e_int, &mut buf16[..], &mut ist16);
@@ -338,7 +338,7 @@ fn q31_staged_matches_monolithic_and_words32_i16_bit_identical_all_sizes() {
 #[test]
 fn q31_extremes_silence_tiny_bfp_and_raw_storage_helpers() {
     for &size in &[FftSize::N64, FftSize::N256, FftSize::N2048] {
-        let plan = Q31FftPlan::new(size).unwrap();
+        let plan = RfftPlan::new(size).unwrap();
         let n = plan.len();
         let bins = plan.bins();
         let mut re = vec![0i32; bins];
@@ -440,7 +440,7 @@ fn q31_extremes_silence_tiny_bfp_and_raw_storage_helpers() {
     let bins = n / 2 + 1;
     let x: Vec<i32> = (0..n as i32).map(|t| ((t * 37) % 200) - 100).collect();
     let mut buf16 = vec![0i16; 2 * q31_irfft_words(n)];
-    let mut st = Q31StepState::new();
+    let mut st = StepState::new();
     let mut e = None;
     for step in 0..q31_fft_steps(n) {
         e = q31_rfft_step(n, step, |i| x[i], -15, &mut buf16[..], &mut st);
@@ -490,7 +490,7 @@ fn q31_error_contracts_and_conversion_helpers() {
         let mut re = vec![0i32; bad.bins()];
         let mut im = vec![0i32; bad.bins()];
         let mut time = vec![0i32; bad.len()];
-        let mut st = Q31StepState::new();
+        let mut st = StepState::new();
         assert_eq!(
             rfft_q31_bfp_with_scratch(bad, &time, &mut re, &mut im, &mut sc),
             Err(FftError::UnsupportedSize { size: bad.len() })
@@ -509,7 +509,7 @@ fn q31_error_contracts_and_conversion_helpers() {
         );
     }
 
-    let plan = Q31FftPlan::new(FftSize::N64).unwrap();
+    let plan = RfftPlan::new(FftSize::N64).unwrap();
     let n = plan.len();
     let bins = plan.bins();
     let time = vec![0i32; n];
@@ -518,7 +518,7 @@ fn q31_error_contracts_and_conversion_helpers() {
     let mut im = vec![0i32; bins];
     let mut sc_fwd = vec![0i32; plan.forward_scratch_len()];
     let mut sc_inv = vec![0i32; plan.inverse_scratch_len()];
-    let mut st = Q31StepState::new();
+    let mut st = StepState::new();
 
     assert_eq!(
         plan.forward(&time, &mut re, &mut im, &mut sc_fwd[..n + 1]),
