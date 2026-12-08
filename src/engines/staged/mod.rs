@@ -72,7 +72,7 @@ fn staged_inv_unpack_simd<S: Simd>(
 
 /// Executes one time-distributed forward staged step in-place in `(spec_re, spec_im)`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn staged_fwd_step(
     level: Level,
     is_scalar: bool,
@@ -124,7 +124,7 @@ pub(crate) fn staged_fwd_step(
 
 /// Executes one time-distributed inverse staged step in-place in `(spec_re, spec_im)`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn staged_inv_step(
     level: Level,
     is_scalar: bool,

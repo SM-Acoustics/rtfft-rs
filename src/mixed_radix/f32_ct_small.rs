@@ -7,7 +7,7 @@
 use crate::tables::FRAC_1_SQRT_2_F32;
 use fearless_simd::{Simd, f32x4, prelude::*};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn transpose_4x4<S: Simd>(v: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
     let a0 = v[0].zip_low(v[2]);
     let a1 = v[0].zip_high(v[2]);
@@ -21,12 +21,12 @@ fn transpose_4x4<S: Simd>(v: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
     ]
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn scale_f32x4<S: Simd, const INV: bool>(v: f32x4<S>, sv: f32x4<S>) -> f32x4<S> {
     if INV { v * sv } else { v }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn r4_cols<S: Simd, const INV: bool>(
     x: [f32x4<S>; 4],
     y: [f32x4<S>; 4],
@@ -48,7 +48,7 @@ fn r4_cols<S: Simd, const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn small_r2_fuse<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f32],
@@ -86,7 +86,7 @@ fn small_r2_fuse<S: Simd, const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn small_r4_fuse<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f32],
@@ -153,7 +153,7 @@ fn small_r4_fuse<S: Simd, const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn small_r8_fuse<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f32],
@@ -353,7 +353,7 @@ fn small_r8_fuse<S: Simd, const INV: bool>(
 
 /// Fuses Step C (`odd_len` FFTs of size `pow2_len in {2, 4, 8}`) and Step D transpose into one pass.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn small_pow2_fuse_f32<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f32],

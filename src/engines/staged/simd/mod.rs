@@ -14,7 +14,7 @@ use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
 
 /// Fused 4-wide SIMD radix-4 pass covering stages `half = 1` and `half = 2`
 /// (4 independent butterflies in parallel via 4x4 register transpose, multiplication-free).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn radix4_stage01_simd<S: Simd>(
     simd: S,
     re: &mut [f32],
@@ -70,7 +70,7 @@ pub(super) fn radix4_stage01_simd<S: Simd>(
 }
 
 /// 4-wide SIMD butterfly stage (`half == 4`), bounds-check-free via `chunks_exact_mut`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stage_half4_simd<S: Simd>(
     simd: S,
     re: &mut [f32],
@@ -130,7 +130,7 @@ pub(super) fn stage_half4_simd<S: Simd>(
 
 /// Register-hoisted SIMD butterfly stage for `half == 8`: loads all 8 twiddles once outside the
 /// sequential `base` loop (1 `f32x8` vector on AVX2/AVX-512, 2 `f32x4` vectors on 4-lane targets).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stage_half8_simd<S: Simd>(
     simd: S,
     re: &mut [f32],

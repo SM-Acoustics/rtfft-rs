@@ -13,7 +13,7 @@ use fearless_simd::{Simd, f32x4, prelude::*};
 
 /// Vectorized out-of-place R2C untangling (`f32x4` + 3-bin scalar tail) using
 /// `chunks_exact(4)` + `rchunks_exact(4)` for bounds-check elision and `fmls`-friendly FMA.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r2c_untangle_simd<S: Simd>(
     simd: S,
     z_re: &[f32],
@@ -181,7 +181,7 @@ pub(super) fn r2c_untangle_simd<S: Simd>(
 
 /// Vectorized natural-order C2R preprocess (no bit-reversal; feeds Stockham inverse FFT)
 /// using `chunks_exact(4)` + `rchunks_exact(4)` for bounds-check elision and `fmls`-friendly FMA.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn c2r_preprocess_natural_simd<S: Simd>(
     simd: S,
     spec_re: &[f32],

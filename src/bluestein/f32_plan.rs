@@ -255,7 +255,7 @@ impl BluesteinF32Plan {
 struct F32BluesteinCfft;
 
 impl<S: Simd> BluesteinCfft<S, f32> for F32BluesteinCfft {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn exec_ip<const INV: bool>(
         simd: S,
         re: &mut [f32],

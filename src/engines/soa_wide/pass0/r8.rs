@@ -8,7 +8,7 @@ use crate::tables::FRAC_1_SQRT_2_F32;
 use fearless_simd::{Simd, f32x4, prelude::*};
 
 /// Pass 0 forward Stockham Radix-8 SIMD reading directly from interleaved `time_in[..2*m]`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stockham_r8_pass0_time_simd<S: Simd>(
     simd: S,
     time_in: &[f32],
@@ -147,7 +147,7 @@ pub(crate) fn stockham_r8_pass0_time_simd<S: Simd>(
 
 /// Pass 0 inverse Stockham Radix-8 SIMD reading from split-complex `(src_re, src_im)`
 /// using `as_chunks` for bounds-check elision.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stockham_r8_pass0_split_inv_simd<S: Simd>(
     simd: S,
     src_re: &[f32],

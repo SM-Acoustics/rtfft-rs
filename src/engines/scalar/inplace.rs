@@ -24,7 +24,7 @@ use crate::tables::{FRAC_1_SQRT_2_F32, twiddle_w1_scalar};
 
 /// Executes one in-place DIT Radix-4 stage of quarter-span `q` (`q >= 4`, `step = 4 * q`) over
 /// `buf` (`buf.len()` is a multiple of `4 * q`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dit_r4_stage_inplace<const INV: bool>(buf: &mut [[f32; 2]], q: usize) {
     let step = q << 2;
     if q == 4 {
@@ -121,7 +121,7 @@ fn dit_r4_stage_inplace<const INV: bool>(buf: &mut [[f32; 2]], q: usize) {
 }
 
 /// Runs in-place DIT Radix-4 stages from `q_start` up to `buf.len() / 4` inside `buf`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dit_r4_stages_range<const INV: bool>(buf: &mut [[f32; 2]], q_start: usize) {
     let len = buf.len();
     let mut q = q_start;
@@ -133,13 +133,13 @@ fn dit_r4_stages_range<const INV: bool>(buf: &mut [[f32; 2]], q_start: usize) {
 
 /// Cache-blocked L1d tile size: `512` complex (`4 KiB`) for odd `log2(M)`, `1024` complex (`8 KiB`)
 /// for even `log2(M)` so every sub-FFT runs completely inside L1d (`32–64 KiB`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn tile_len_for(m: usize, first_is_r8: bool) -> usize {
     if first_is_r8 { m.min(512) } else { m.min(1024) }
 }
 
 /// Runs Pass-0 + L1d-resident inner stages for one tile of `tile_m` complex elements (`first_is_r8`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn forward_tile_r8(
     src: &[[f32; 2]],
     tile: &mut [[f32; 2]],

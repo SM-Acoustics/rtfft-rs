@@ -8,7 +8,7 @@ use crate::mixed_radix::stockham_io::stockham_column;
 use crate::mixed_radix::trig_float::{K51_F32, S3_F32, S51_F32, S52_F32, twiddle_f32_rational};
 use crate::two_table::{TWO_TABLE_MAX_N, twiddle_pow2_f32};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn tw_f32(num: u64, den: u64, inv: bool) -> (f32, f32) {
     if den.is_power_of_two() && (den as usize) <= TWO_TABLE_MAX_N {
         let (c, s) = twiddle_pow2_f32(den as usize, num as usize);
@@ -19,7 +19,7 @@ fn tw_f32(num: u64, den: u64, inv: bool) -> (f32, f32) {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn cmul_f32(xr: f32, xi: f32, wr: f32, wi: f32) -> (f32, f32) {
     (xr * wr - xi * wi, xr * wi + xi * wr)
 }

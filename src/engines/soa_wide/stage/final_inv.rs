@@ -15,7 +15,7 @@ use fearless_simd::{Simd, f32x8, prelude::*};
 /// Processes one half (`0..h` or `h..s`) of the final inverse Stockham Radix-4 stage with fused
 /// split-complex -> interleaved real output using `chunks_exact` for bounds-check elision.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
     simd: S,
     sr0: &[f32],
@@ -189,7 +189,7 @@ fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
 
 /// Final SIMD inverse Stockham Radix-4 stage (`q == 1`, `s == m / 4 >= 8`), fusing
 /// split-complex -> interleaved real output directly into `time_out[..2*m]`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
     simd: S,
     src_re: &[f32],

@@ -15,7 +15,7 @@ pub(super) const fn bit_reverse(x: usize, bits: u32) -> usize {
 
 /// Returns `(cos, sin)` of `2*pi*idx/2048` in Q1.15 held in `i32` (`idx in 0..1024`),
 /// with exact unit values `cos(0) = 1` and `sin(pi/2) = 1` represented as `32768`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn twiddle_q15(idx: usize) -> (i32, i32) {
     let idx = idx & (2 * Q15_TW_QUARTER - 1);
     if idx == 0 {
@@ -38,14 +38,14 @@ fn twiddle_q15(idx: usize) -> (i32, i32) {
 
 /// Left shift that brings `peak` (`> 0`) into `[16384, 32767]` (full 15-bit mantissa).
 /// Returns `0` when `peak` already uses 15 or more bits.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) const fn normalize_shift(peak: u32) -> u32 {
     let bits = 32 - peak.leading_zeros();
     15u32.saturating_sub(bits)
 }
 
 /// Scales `v * 2^shift` with convergent rounding for negative shifts (saturating in `i64`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn scale_pow2(v: i64, shift: i32) -> i64 {
     if shift > 0 {
         v.saturating_mul(1i64 << (shift as u32).min(40))

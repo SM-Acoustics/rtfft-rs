@@ -94,7 +94,7 @@ pub(super) use radix4_butterfly_vec;
 
 /// General SIMD Stockham Radix-4 stage (`s >= 4`) writing split-complex `(dst_re, dst_im)`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
     simd: S,
     src_re: &[f32],

@@ -16,7 +16,7 @@ use fearless_simd::{Simd, f32x4, prelude::*};
 use fearless_simd::{f32x8, f32x16};
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn run_odd_for_lanes<S: Simd, const INV: bool>(
     simd: S,
     plan: &FloatFactorPlan,
@@ -54,7 +54,7 @@ fn run_odd_for_lanes<S: Simd, const INV: bool>(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn run_large_n2_body<S: Simd, const INV: bool>(
     simd: S,
     use_w8: bool,

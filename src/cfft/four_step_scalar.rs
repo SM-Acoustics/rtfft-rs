@@ -31,15 +31,15 @@ impl FourStepFloat for f32 {
     const ZERO: Self = 0.0;
     const ONE: Self = 1.0;
     const SQRT1_2: Self = FRAC_1_SQRT_2_F32;
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn scale_inv(n: usize) -> Self {
         1.0f32 / (n as f32)
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn tw_pow2(n: usize, k: usize) -> (Self, Self) {
         twiddle_pow2_f32(n, k)
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn tw_stage(stage_s: usize, k: usize) -> ((Self, Self), (Self, Self), (Self, Self)) {
         if !(4..=4096).contains(&stage_s) {
             let span = stage_s << 2;
@@ -54,7 +54,7 @@ impl FourStepFloat for f32 {
         let (c3, s3) = (c1 * c2 - s1 * s2, c1 * s2 + s1 * c2);
         ((c1, s1), (c2, s2), (c3, s3))
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn cmul_dir<const INV: bool>(xr: Self, xi: Self, wc: Self, ws: Self) -> (Self, Self) {
         if INV {
             (xr * wc - xi * ws, xr * ws + xi * wc)
@@ -69,22 +69,22 @@ impl FourStepFloat for f64 {
     const ZERO: Self = 0.0;
     const ONE: Self = 1.0;
     const SQRT1_2: Self = FRAC_1_SQRT_2_F64;
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn scale_inv(n: usize) -> Self {
         1.0f64 / (n as f64)
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn tw_pow2(n: usize, k: usize) -> (Self, Self) {
         twiddle_pow2_f64(n, k)
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn tw_stage(stage_s: usize, k: usize) -> ((Self, Self), (Self, Self), (Self, Self)) {
         let (c1, s1) = twiddle_pow2_f64(stage_s << 2, k);
         let (c2, s2) = (c1 * c1 - s1 * s1, (c1 + c1) * s1);
         let (c3, s3) = (c1 * c2 - s1 * s2, c1 * s2 + s1 * c2);
         ((c1, s1), (c2, s2), (c3, s3))
     }
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn cmul_dir<const INV: bool>(xr: Self, xi: Self, wc: Self, ws: Self) -> (Self, Self) {
         if INV {
             (xr * wc - xi * ws, xr * ws + xi * wc)
@@ -110,7 +110,7 @@ pub(crate) enum Step1Io<'a, F> {
 }
 
 impl<F: FourStepFloat> Step1Io<'_, F> {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn ld<S: Simd, V: SimdFloat<S, Element = F>>(
         &self,
         simd: S,
@@ -129,7 +129,7 @@ impl<F: FourStepFloat> Step1Io<'_, F> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn st<S: Simd, V: SimdFloat<S, Element = F>>(
         &mut self,
         off: usize,
@@ -149,7 +149,7 @@ impl<F: FourStepFloat> Step1Io<'_, F> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn ld1(&self, off: usize) -> (F, F) {
         match self {
             Self::OutOfPlace { in_re, in_im, .. } => (in_re[off], in_im[off]),
@@ -157,7 +157,7 @@ impl<F: FourStepFloat> Step1Io<'_, F> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn st1(&mut self, off: usize, vr: F, vi: F) {
         match self {
             Self::OutOfPlace { out_re, out_im, .. } => {

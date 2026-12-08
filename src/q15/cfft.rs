@@ -162,7 +162,7 @@ impl Q15CfftPlan {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn check_buffers(
     in_len: usize,
     out_len: usize,
@@ -190,7 +190,7 @@ fn check_buffers(
     Ok(())
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn peak_i16(re: &[i16], im: &[i16]) -> u32 {
     let mut peak = 0u32;
     for (&r, &i) in re.iter().zip(im.iter()) {

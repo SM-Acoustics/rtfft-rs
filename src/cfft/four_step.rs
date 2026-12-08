@@ -90,7 +90,7 @@ pub(crate) fn four_step_cfft_f32_ip_scalar<const INV: bool>(
 
 /// Bailey Four-Step `f32` out-of-place CFFT (SIMD, `N > 16384`, `scratch.len() >= 2*N + 2*N2`).
 #[cfg(feature = "f32")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn four_step_cfft_f32_simd<S: Simd, const INV: bool>(
     simd: S,
     in_re: &[f32],
@@ -129,7 +129,7 @@ pub(crate) fn four_step_cfft_f32_simd<S: Simd, const INV: bool>(
 
 /// Bailey Four-Step `f32` in-place CFFT (SIMD, `N > 16384`, `scratch.len() >= 2*N + 2*N2`).
 #[cfg(feature = "f32")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn four_step_cfft_f32_ip_simd<S: Simd, const INV: bool>(
     simd: S,
     re: &mut [f32],
@@ -234,7 +234,7 @@ pub(crate) fn four_step_cfft_f64_ip_scalar<const INV: bool>(
 
 /// Bailey Four-Step `f64` out-of-place CFFT (SIMD, `N > 16384`, `scratch.len() >= 2*N + 2*N2`).
 #[cfg(feature = "f64")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn four_step_cfft_f64_simd<S: Simd, const INV: bool>(
     simd: S,
     in_re: &[f64],
@@ -276,7 +276,7 @@ pub(crate) fn four_step_cfft_f64_simd<S: Simd, const INV: bool>(
 
 /// Bailey Four-Step `f64` in-place CFFT (SIMD, `N > 16384`, `scratch.len() >= 2*N + 2*N2`).
 #[cfg(feature = "f64")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn four_step_cfft_f64_ip_simd<S: Simd, const INV: bool>(
     simd: S,
     re: &mut [f64],

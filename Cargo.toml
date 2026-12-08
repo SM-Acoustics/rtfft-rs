@@ -57,12 +57,11 @@ name = "fft_bench"
 harness = false
 required-features = ["f32", "std"]
 
-# Debug keeps debug-assertions and overflow-checks. opt-level 1 turns on LLVM stack coloring:
-# at opt-level 0 every #[inline(always)] SIMD codelet inlined into a fearless_simd dispatch
-# frame keeps its own stack slots (RFFT N=256: ~540 KiB on aarch64, > 1 MiB on Windows x86_64,
-# whose main thread has 1 MiB), so harness = false tests overflowed. Release frames <= 8.3 KiB.
+# Debug stays at opt-level 0 so CI builds rtfft the way a downstream crate does (dependency
+# profiles are not inherited). Hot kernels use cfg_attr(not(debug_assertions), inline(always)):
+# forced inlining at opt-level 0 has no stack coloring and grew fearless_simd dispatch frames to
+# ~540 KiB (aarch64) / > 1 MiB (Windows x86_64, 1 MiB main thread). Now no_alloc_rt needs 59 KiB.
 [profile.dev]
-opt-level = 1
 debug-assertions = true
 overflow-checks = true
 

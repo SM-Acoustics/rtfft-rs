@@ -18,7 +18,7 @@ use fearless_simd::{Simd, f64x2, f64x4, f64x8, prelude::*};
 
 /// Executes a split-scratch AoSoA-`W` out-of-place `f64` power-of-two CFFT (`16 <= n <= 16384`).
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn cfft_direct_f64_simd_split<S: Simd, const INV: bool>(
     simd: S,
     in_re: &[f64],
@@ -44,7 +44,7 @@ pub(crate) fn cfft_direct_f64_simd_split<S: Simd, const INV: bool>(
 
 /// Executes a direct split-complex `f64` power-of-two CFFT (`2 <= n <= 16384`) using AoSoA-`W`
 /// (`f64x2`, `f64x4`, or `f64x8`) SIMD.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn cfft_direct_f64_simd<S: Simd, const INV: bool>(
     simd: S,
     in_re: &[f64],
@@ -64,7 +64,7 @@ pub(crate) fn cfft_direct_f64_simd<S: Simd, const INV: bool>(
 
 /// Executes an in-place direct split-complex `f64` power-of-two CFFT (`2 <= n <= 16384`) using
 /// SIMD Stockham Radix-4/8.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn cfft_direct_f64_in_place_simd<S: Simd, const INV: bool>(
     simd: S,
     re: &mut [f64],
@@ -104,7 +104,7 @@ pub(crate) fn cfft_direct_f64_in_place_simd<S: Simd, const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_soa_dispatch<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f64],
@@ -134,7 +134,7 @@ fn stage_soa_dispatch<S: Simd, const INV: bool>(
 /// Stockham stage always reads from `scratch` and writes straight into `(out_re, out_im)` with
 /// zero extra copy passes.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn cfft_aosoa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
     simd: S,
     in_re: &[f64],
@@ -194,7 +194,7 @@ fn cfft_aosoa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
 
 /// Fused `s = 4` Radix-4 stage reading SoA `(src_re, src_im)` with `f64x4` and storing directly
 /// into two-half `AoSoA<8>` `(dst_lo, dst_hi)` (`n >= 64`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_r4_s4_soa_to_aosoa8_f64<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f64],
@@ -244,7 +244,7 @@ fn stage_r4_s4_soa_to_aosoa8_f64<S: Simd, const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_r4_aosoa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
     simd: S,
     src_lo: &[f64],
@@ -292,7 +292,7 @@ fn stage_r4_aosoa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_r4_aosoa_final_to_soa<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
     simd: S,
     src_lo: &[f64],
@@ -327,7 +327,7 @@ fn stage_r4_aosoa_final_to_soa<S: Simd, V: F64Vec<S, W>, const W: usize, const I
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_r4_soa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
     simd: S,
     src_re: &[f64],

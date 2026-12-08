@@ -17,7 +17,7 @@ use real::{c2r_preprocess_natural_simd, r2c_untangle_simd};
 use stage::{stockham_r4_final_inv_interleave_simd, stockham_r4_stage_simd};
 
 /// Complete wide SoA forward real FFT (`time_in[..2*m]` -> split-complex `spec_re`, `spec_im`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_forward_soa_wide<S: Simd>(
     simd: S,
     time_in: &[f32],
@@ -62,7 +62,7 @@ pub(crate) fn rfft_forward_soa_wide<S: Simd>(
 
 /// Complete wide SoA normalized inverse real FFT (split-complex `spec_re`, `spec_im` ->
 /// `time_out[..2*m]`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_inverse_soa_wide<S: Simd>(
     simd: S,
     spec_re: &[f32],

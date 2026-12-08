@@ -15,7 +15,7 @@ pub(crate) mod staged;
 use fearless_simd::{Simd, f32x4, prelude::*};
 
 /// Reverses all 4 lanes of an `f32x4` (`[a, b, c, d] -> [d, c, b, a]`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn reverse_f32x4<S: Simd>(simd: S, v: f32x4<S>) -> f32x4<S> {
     let a = *v;
     f32x4::from_slice(simd, &[a[3], a[2], a[1], a[0]])

@@ -101,7 +101,7 @@ pub(crate) fn cfft_direct_f64_in_place_scalar<const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn pass0_r4_f64_scalar<const INV: bool>(
     in_re: &[f64],
     in_im: &[f64],
@@ -139,7 +139,7 @@ pub(crate) fn pass0_r4_f64_scalar<const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn pass0_r8_f64_scalar<const INV: bool>(
     in_re: &[f64],
     in_im: &[f64],
@@ -196,7 +196,7 @@ pub(crate) fn pass0_r8_f64_scalar<const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dft4_f64<const INV: bool>(
     xr: [f64; 4],
     xi: [f64; 4],
@@ -230,7 +230,7 @@ fn dft4_f64<const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stage_r4_f64_scalar<const INV: bool>(
     src_re: &[f64],
     src_im: &[f64],

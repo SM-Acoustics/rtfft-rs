@@ -7,7 +7,7 @@
 use crate::tables::twiddle_w1_scalar;
 
 /// Base-4 digit reversal of `x` over `bits` (`bits` must be even, `0 <= bits <= 14`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) const fn digit_rev4(x: usize, bits: u32) -> usize {
     if bits == 0 {
         return 0;
@@ -18,7 +18,7 @@ pub(super) const fn digit_rev4(x: usize, bits: u32) -> usize {
 
 /// Permutes index `k in 0..M` to its pre-Pass-0 DIT slot (`digit_rev4` for even `lm`,
 /// mixed Radix-8/Radix-4 digit reversal for odd `lm`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 const fn perm_idx(k: usize, lm: u32, first_is_r8: bool) -> usize {
     if first_is_r8 {
         let rev_bits = lm - 3;
@@ -30,7 +30,7 @@ const fn perm_idx(k: usize, lm: u32, first_is_r8: bool) -> usize {
 }
 
 /// R2C untangling reading interleaved `z: &[[f32; 2]]` -> split `(spec_re, spec_im)`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r2c_untangle_interleaved(
     z: &[[f32; 2]],
     spec_re: &mut [f32],
@@ -120,7 +120,7 @@ pub(super) fn r2c_untangle_interleaved(
 }
 
 /// C2R preprocessing with `1 / N` fused, writing directly into permuted interleaved `buf`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn c2r_preprocess_permuted(
     spec_re: &[f32],
     spec_im: &[f32],

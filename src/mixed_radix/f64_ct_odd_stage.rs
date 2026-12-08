@@ -8,12 +8,12 @@ use super::f64_kernels::{cmul_v, r3_bfly_v, r5_bfly_v};
 use super::trig_float::{ScalarTwRec, cmul_f64};
 use fearless_simd::{Simd, prelude::*};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn z_pair<T: Copy>(z: T) -> (T, T) {
     (z, z)
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn odd_stage_tw<const R: usize, const INV: bool>(
     k: usize,
     l: usize,

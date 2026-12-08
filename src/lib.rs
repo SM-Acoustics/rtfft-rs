@@ -140,7 +140,7 @@ pub mod __internal_bench {
     use fearless_simd::Simd;
 
     /// Benchmarks internal AoSoA-4 forward kernel directly under an active SIMD context.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn aosoa4_forward<S: Simd>(
         simd: S,
         time_in: &[f32],
@@ -153,7 +153,7 @@ pub mod __internal_bench {
     }
 
     /// Benchmarks internal AoSoA-4 inverse kernel directly under an active SIMD context.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn aosoa4_inverse<S: Simd>(
         simd: S,
         spec_re: &[f32],
@@ -166,7 +166,7 @@ pub mod __internal_bench {
     }
 
     /// Benchmarks internal AoSoA-8 forward kernel directly under an active SIMD context.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn aosoa8_forward<S: Simd>(
         simd: S,
         time_in: &[f32],
@@ -179,7 +179,7 @@ pub mod __internal_bench {
     }
 
     /// Benchmarks internal AoSoA-8 inverse kernel directly under an active SIMD context.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn aosoa8_inverse<S: Simd>(
         simd: S,
         spec_re: &[f32],

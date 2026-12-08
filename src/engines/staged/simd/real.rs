@@ -9,7 +9,7 @@ use crate::tables::{load_w1_f32x4, twiddle_w1_scalar};
 use fearless_simd::{Simd, f32x4, prelude::*};
 
 /// Vectorized in-place R2C untangling for staged forward transforms.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn r2c_untangle_in_place_simd<S: Simd>(
     simd: S,
     spec_re: &mut [f32],
@@ -69,7 +69,7 @@ pub(crate) fn r2c_untangle_in_place_simd<S: Simd>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn c2r_preprocess_in_place_bitrev_simd<S: Simd>(
     simd: S,
     spec_re: &mut [f32],

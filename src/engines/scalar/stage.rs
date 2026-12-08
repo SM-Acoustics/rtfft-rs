@@ -6,7 +6,7 @@
 use crate::tables::{FRAC_1_SQRT_2_F32, twiddle_w1_scalar};
 
 /// `(W^j, W^2j, W^3j)` of a Radix-4 stage of span `s` (`W = W_{4s}`) as `(c1, s1, c2, s2, c3, s3)`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn r4_twiddles_scalar(s: usize, j: usize) -> [f32; 6] {
     let h = s / 2;
     let (c1, s1) = twiddle_w1_scalar(s, j);
@@ -28,7 +28,7 @@ fn r4_twiddles_scalar(s: usize, j: usize) -> [f32; 6] {
 
 /// One scalar Radix-4 butterfly: inputs `x[r] = (re, im)` of the 4 quarters, twiddles from
 /// [`r4_twiddles_scalar`]; returns `[d0r, d0i, d1r, d1i, d2r, d2i, d3r, d3i]`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn r4_butterfly_scalar(x: [(f32, f32); 4], tw: [f32; 6], inverse: bool) -> [f32; 8] {
     let [c1, s1, c2, s2, c3, s3] = tw;
     let [(a0r, a0i), (x1r, x1i), (x2r, x2i), (x3r, x3i)] = x;
@@ -92,7 +92,7 @@ const R4_SCALAR_TILE: usize = 256;
 /// tile, so each twiddle triple (two ROM lookups, a complex product and the `s == 4` / `j < h`
 /// selects) serves `kt` butterflies instead of one. The per-butterfly arithmetic (and so the
 /// rounding) is unchanged.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stockham_r4_stage_scalar(
     src_re: &[f32],
     src_im: &[f32],
@@ -199,7 +199,7 @@ pub(crate) fn stockham_r4_stage_scalar(
 }
 
 /// Runs [`r4_butterfly_scalar`] and stores output `r` at `[r*s + j]` of the `4s`-long rows.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn r4_butterfly_store_scalar(
     x: [(f32, f32); 4],
     tw: [f32; 6],
@@ -222,7 +222,7 @@ fn r4_butterfly_store_scalar(
 
 /// Final scalar inverse Stockham Radix-4 stage (`q == 1`, `s == m / 4`), fusing output
 /// interleaving directly into `time_out[..2*m]`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stockham_r4_final_inv_interleave_scalar(
     src_re: &[f32],
     src_im: &[f32],

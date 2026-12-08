@@ -9,7 +9,7 @@ use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
 const TILE_F32: usize = 32;
 
 /// In-register `4 x 4` transpose via 8 `zip_low`/`zip_high` ops (Franchetti & Püschel, CC 2008).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn transpose_4x4_f32<S: Simd>(r: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
     let u0 = r[0].zip_low(r[2]);
     let u1 = r[0].zip_high(r[2]);
@@ -24,7 +24,7 @@ pub(crate) fn transpose_4x4_f32<S: Simd>(r: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
 }
 
 /// In-register `8 x 8` transpose via 24 `zip_low`/`zip_high` ops (Franchetti & Püschel, CC 2008).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn transpose_8x8_f32<S: Simd>(r: [f32x8<S>; 8]) -> [f32x8<S>; 8] {
     let a0 = r[0].zip_low(r[4]);
     let a1 = r[0].zip_high(r[4]);
@@ -76,7 +76,7 @@ pub(crate) fn transpose_tiled_f32_scalar(src: &[f32], dst: &mut [f32], rows: usi
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn transpose_4x4_strips_f32<S: Simd>(
     simd: S,
     src: &[f32],
@@ -120,7 +120,7 @@ fn transpose_4x4_strips_f32<S: Simd>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn transpose_rem_rows_f32<S: Simd>(
     simd: S,
     src: &[f32],
@@ -219,7 +219,7 @@ fn transpose_rem_rows_f32<S: Simd>(
 
 /// SIMD L1d-tiled transpose of an `rows x cols` matrix into `cols x rows` using `8x8` / `4x4`
 /// in-register micro-transposes plus vectorized `3 x 4` / `2 x 4` small-row handling.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn transpose_tiled_f32<S: Simd>(
     simd: S,
     src: &[f32],

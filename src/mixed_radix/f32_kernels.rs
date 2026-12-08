@@ -9,7 +9,7 @@ use crate::arch_policy::mul_diff;
 use crate::two_table::{TWO_TABLE_MAX_N, twiddle_pow2_f32};
 use fearless_simd::{Simd, prelude::*};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn cmul_v<S: Simd, V: SimdFloat<S, Element = f32>>(
     xr: V,
     xi: V,
@@ -19,7 +19,7 @@ pub(super) fn cmul_v<S: Simd, V: SimdFloat<S, Element = f32>>(
     (mul_diff!(xr, wr, xi, wi), xr.mul_add(wi, xi * wr))
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn cmul_dir_v<S: Simd, V: SimdFloat<S, Element = f32>, const CONJ: bool>(
     xr: V,
     xi: V,
@@ -33,7 +33,7 @@ pub(super) fn cmul_dir_v<S: Simd, V: SimdFloat<S, Element = f32>, const CONJ: bo
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r3_bfly_v<S: Simd, V: SimdFloat<S, Element = f32>, const INV: bool>(
     simd: S,
     x0: (V, V),
@@ -52,7 +52,7 @@ pub(super) fn r3_bfly_v<S: Simd, V: SimdFloat<S, Element = f32>, const INV: bool
     ]
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r5_bfly_v<S: Simd, V: SimdFloat<S, Element = f32>, const INV: bool>(
     simd: S,
     x: [(V, V); 5],
@@ -106,7 +106,7 @@ pub(super) struct TwStreamF32<S: Simd, const W: usize, const INV: bool> {
 }
 
 impl<S: Simd, const W: usize, const INV: bool> TwStreamF32<S, W, INV> {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn new(simd: S, den: u64) -> Self {
         let is_pow2_rom = den.is_power_of_two() && (den as usize) <= TWO_TABLE_MAX_N;
         let step1 = if is_pow2_rom {
@@ -131,7 +131,7 @@ impl<S: Simd, const W: usize, const INV: bool> TwStreamF32<S, W, INV> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn load_pow2(&self, simd: S, p: usize, u: usize) -> (S::f32s, S::f32s) {
         let (mut br, mut bi) = ([0.0f32; W], [0.0f32; W]);
         let den_u = self.den as usize;
@@ -145,7 +145,7 @@ impl<S: Simd, const W: usize, const INV: bool> TwStreamF32<S, W, INV> {
         )
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn next_w1(
         &mut self,
         simd: S,
@@ -174,7 +174,7 @@ impl<S: Simd, const W: usize, const INV: bool> TwStreamF32<S, W, INV> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn harmonic(
         &self,
         simd: S,

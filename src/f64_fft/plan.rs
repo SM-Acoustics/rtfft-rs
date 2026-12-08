@@ -229,7 +229,7 @@ impl CfftF64Plan {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn cfft_f64_ip_scalar<const INV: bool>(
     re: &mut [f64],
     im: &mut [f64],
@@ -243,7 +243,7 @@ pub(crate) fn cfft_f64_ip_scalar<const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn cfft_f64_ip_simd_body<S: Simd, const INV: bool>(
     simd: S,
     re: &mut [f64],
