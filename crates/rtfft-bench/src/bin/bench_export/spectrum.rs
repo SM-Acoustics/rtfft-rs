@@ -15,7 +15,7 @@
 //! `{fmt}_err_dbfs` columns.
 
 use crate::harness::Elem;
-use rtfft::{Backend, FftSize, Q15FftPlan, Q31FftPlan, RtFftF64Plan, RtFftPlan};
+use rtfft::{Backend, FftSize};
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -56,7 +56,7 @@ pub fn export(path: &str) -> Result<String, String> {
         .collect();
     let e = |e: rtfft::FftError| format!("{e:?}");
 
-    let p64 = RtFftF64Plan::new(N).map_err(e)?;
+    let p64 = rtfft::f64::RfftPlan::new(N).map_err(e)?;
     let (mut r64, mut i64v, mut s64) = (
         vec![0.0; BINS],
         vec![0.0; BINS],
@@ -70,7 +70,7 @@ pub fn export(path: &str) -> Result<String, String> {
     };
 
     let (x32, x32b) = quantize::<f32>(&x);
-    let p32 = RtFftPlan::with_backend(size, Backend::auto());
+    let p32 = rtfft::f32::RfftPlan::with_backend(size, Backend::auto());
     let (mut r32, mut i32v, mut s32) = (
         vec![0.0f32; BINS],
         vec![0.0f32; BINS],
@@ -86,7 +86,7 @@ pub fn export(path: &str) -> Result<String, String> {
     };
 
     let (xq31, xq31b) = quantize::<i32>(&x);
-    let pq31 = Q31FftPlan::new(size).map_err(e)?;
+    let pq31 = rtfft::q31::RfftPlan::new(size).map_err(e)?;
     let (mut rq, mut iq, mut sq) = (
         vec![0i32; BINS],
         vec![0i32; BINS],
@@ -102,7 +102,7 @@ pub fn export(path: &str) -> Result<String, String> {
     };
 
     let (xq15, xq15b) = quantize::<i16>(&x);
-    let pq15 = Q15FftPlan::new(size).map_err(e)?;
+    let pq15 = rtfft::q15::RfftPlan::new(size).map_err(e)?;
     let (mut rh, mut ih, mut sh) = (
         vec![0i16; BINS],
         vec![0i16; BINS],

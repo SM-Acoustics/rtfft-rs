@@ -193,7 +193,7 @@ fn load_golden(bytes: &[u8], n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64
 #[cfg(feature = "f64")]
 #[test]
 fn nd_f64_2d_and_3d_match_50_digit_mpmath_golden_and_r2c() {
-    use rtfft::{Backend, Fft2dF64Plan, Fft3dF64Plan, OutputLayout, Rfft2dF64Plan, Rfft3dF64Plan};
+    use rtfft::{Backend, OutputLayout};
 
     // 1. 2D 16x15 against 50-digit mpmath golden vector (Normal & Transposed, Scalar & SIMD)
     let (rows, cols) = (16, 15);
@@ -201,7 +201,7 @@ fn nd_f64_2d_and_3d_match_50_digit_mpmath_golden_and_r2c() {
         load_golden(include_bytes!("golden/cfft2d_f64_16x15.bin"), rows * cols);
     for backend in [Backend::scalar(), Backend::auto()] {
         for layout in [OutputLayout::Normal, OutputLayout::Transposed] {
-            let plan = Fft2dF64Plan::with_options(rows, cols, layout, backend).unwrap();
+            let plan = rtfft::f64::Fft2dPlan::with_options(rows, cols, layout, backend).unwrap();
             let mut re = in_re.clone();
             let mut im = in_im.clone();
             let mut scr = vec![0.0f64; plan.scratch_len()];
@@ -239,7 +239,7 @@ fn nd_f64_2d_and_3d_match_50_digit_mpmath_golden_and_r2c() {
     let (in3_re, in3_im, ref3_re, ref3_im) =
         load_golden(include_bytes!("golden/cfft3d_f64_8x6x5.bin"), d0 * d1 * d2);
     for backend in [Backend::scalar(), Backend::auto()] {
-        let plan = Fft3dF64Plan::with_backend(d0, d1, d2, backend).unwrap();
+        let plan = rtfft::f64::Fft3dPlan::with_backend(d0, d1, d2, backend).unwrap();
         let mut re = in3_re.clone();
         let mut im = in3_im.clone();
         let mut scr = vec![0.0f64; plan.scratch_len()];
@@ -260,7 +260,7 @@ fn nd_f64_2d_and_3d_match_50_digit_mpmath_golden_and_r2c() {
         let (ore, oim) = oracle_2d(&time, &zeros, r, c);
         let bins = c / 2 + 1;
         for layout in [OutputLayout::Normal, OutputLayout::Transposed] {
-            let rp = Rfft2dF64Plan::with_options(r, c, layout, Backend::auto()).unwrap();
+            let rp = rtfft::f64::Rfft2dPlan::with_options(r, c, layout, Backend::auto()).unwrap();
             let mut sre = vec![0.0; rp.spec_len()];
             let mut sim = vec![0.0; rp.spec_len()];
             let mut scr = vec![0.0; rp.scratch_len()];
@@ -288,7 +288,7 @@ fn nd_f64_2d_and_3d_match_50_digit_mpmath_golden_and_r2c() {
         }
     }
 
-    let r3 = Rfft3dF64Plan::new(8, 6, 5).unwrap();
+    let r3 = rtfft::f64::Rfft3dPlan::new(8, 6, 5).unwrap();
     let mut rng = Rng::new(0x3D64_0865);
     let vol: Vec<f64> = (0..240).map(|_| rng.next_f64()).collect();
     let mut sre = vec![0.0; r3.spec_len()];
@@ -303,7 +303,7 @@ fn nd_f64_2d_and_3d_match_50_digit_mpmath_golden_and_r2c() {
 #[cfg(feature = "f32")]
 #[test]
 fn nd_f32_2d_and_3d_c2c_and_r2c_exceed_120_db() {
-    use rtfft::{Backend, Fft2dF32Plan, Fft3dF32Plan, OutputLayout, Rfft2dF32Plan, Rfft3dF32Plan};
+    use rtfft::{Backend, OutputLayout};
 
     for &(rows, cols) in &[(16usize, 16usize), (16, 15)] {
         let mut rng = Rng::new(0x2D32 + (rows * 100 + cols) as u64);
@@ -314,7 +314,8 @@ fn nd_f32_2d_and_3d_c2c_and_r2c_exceed_120_db() {
         let (ore, oim) = oracle_2d(&re64, &im64, rows, cols);
 
         for layout in [OutputLayout::Normal, OutputLayout::Transposed] {
-            let plan = Fft2dF32Plan::with_options(rows, cols, layout, Backend::auto()).unwrap();
+            let plan =
+                rtfft::f32::Fft2dPlan::with_options(rows, cols, layout, Backend::auto()).unwrap();
             let mut re = in_re.clone();
             let mut im = in_im.clone();
             let mut scr = vec![0.0f32; plan.scratch_len()];
@@ -339,8 +340,13 @@ fn nd_f32_2d_and_3d_c2c_and_r2c_exceed_120_db() {
             assert!(cplx_snr_db(&re64, &im64, &rr, &ri) > 120.0);
         }
 
-        let rp = Rfft2dF32Plan::with_options(rows, cols, OutputLayout::Transposed, Backend::auto())
-            .unwrap();
+        let rp = rtfft::f32::Rfft2dPlan::with_options(
+            rows,
+            cols,
+            OutputLayout::Transposed,
+            Backend::auto(),
+        )
+        .unwrap();
         let mut sre = vec![0.0f32; rp.spec_len()];
         let mut sim = vec![0.0f32; rp.spec_len()];
         let mut scr = vec![0.0f32; rp.scratch_len()];
@@ -359,7 +365,7 @@ fn nd_f32_2d_and_3d_c2c_and_r2c_exceed_120_db() {
     let re64: Vec<f64> = in_re.iter().map(|&v| v as f64).collect();
     let im64: Vec<f64> = in_im.iter().map(|&v| v as f64).collect();
     let (ore, oim) = oracle_3d(&re64, &im64, d0, d1, d2);
-    let p3 = Fft3dF32Plan::new(d0, d1, d2).unwrap();
+    let p3 = rtfft::f32::Fft3dPlan::new(d0, d1, d2).unwrap();
     let mut re = in_re.clone();
     let mut im = in_im.clone();
     let mut scr = vec![0.0f32; p3.scratch_len()];
@@ -373,7 +379,7 @@ fn nd_f32_2d_and_3d_c2c_and_r2c_exceed_120_db() {
     let ri: Vec<f64> = im.iter().map(|&v| v as f64).collect();
     assert!(cplx_snr_db(&re64, &im64, &rr, &ri) > 120.0);
 
-    let r3 = Rfft3dF32Plan::new(d0, d1, d2).unwrap();
+    let r3 = rtfft::f32::Rfft3dPlan::new(d0, d1, d2).unwrap();
     let mut sre = vec![0.0f32; r3.spec_len()];
     let mut sim = vec![0.0f32; r3.spec_len()];
     let mut rscr = vec![0.0f32; r3.scratch_len()];
@@ -387,13 +393,13 @@ fn nd_f32_2d_and_3d_c2c_and_r2c_exceed_120_db() {
 #[cfg(feature = "q31")]
 #[test]
 fn nd_q31_2d_3d_and_spatial_outlier_per_pencil_snr_exceed_140_db() {
+    use rtfft::OutputLayout;
     use rtfft::q31::{Q31_SCALE_F64, f64_to_q31};
-    use rtfft::{OutputLayout, Q31Fft2dPlan, Q31Fft3dPlan};
 
     // 1. 2D 16x15 at 0 dBFS & -60 dBFS (Normal & Transposed)
     let (rows, cols) = (16, 15);
     for layout in [OutputLayout::Normal, OutputLayout::Transposed] {
-        let plan = Q31Fft2dPlan::with_layout(rows, cols, layout).unwrap();
+        let plan = rtfft::q31::Fft2dPlan::with_layout(rows, cols, layout).unwrap();
         for &(label, amp) in &[("0dBFS", 0.9), ("-60dBFS", 1e-3)] {
             let mut rng = Rng::new(0x2D31 + if amp < 0.01 { 77 } else { 0 });
             let in_re: Vec<i32> = (0..rows * cols)
@@ -460,7 +466,7 @@ fn nd_q31_2d_3d_and_spatial_outlier_per_pencil_snr_exceed_140_db() {
     let im64: Vec<f64> = in_im.iter().map(|&v| v as f64 / Q31_SCALE_F64).collect();
     let (ore, oim) = oracle_2d(&re64, &im64, rows, cols);
 
-    let plan = Q31Fft2dPlan::new(rows, cols).unwrap();
+    let plan = rtfft::q31::Fft2dPlan::new(rows, cols).unwrap();
     let mut re = in_re.clone();
     let mut im = in_im.clone();
     let mut exps = vec![0i32; plan.exps_len()];
@@ -495,7 +501,7 @@ fn nd_q31_2d_3d_and_spatial_outlier_per_pencil_snr_exceed_140_db() {
 
     // 3. 3D 8x6x5 at 0 dBFS & -60 dBFS
     let (d0, d1, d2) = (8, 6, 5);
-    let p3 = Q31Fft3dPlan::new(d0, d1, d2).unwrap();
+    let p3 = rtfft::q31::Fft3dPlan::new(d0, d1, d2).unwrap();
     let mut rng = Rng::new(0x3D31_0865);
     let in3_re: Vec<i32> = (0..240).map(|_| f64_to_q31(0.9 * rng.next_f64())).collect();
     let in3_im: Vec<i32> = (0..240).map(|_| f64_to_q31(0.9 * rng.next_f64())).collect();
@@ -533,12 +539,12 @@ fn nd_q31_2d_3d_and_spatial_outlier_per_pencil_snr_exceed_140_db() {
 #[cfg(feature = "q15")]
 #[test]
 fn nd_q15_2d_and_3d_meet_explicit_g2_floors() {
+    use rtfft::OutputLayout;
     use rtfft::q15::{Q15_SCALE_F64, f64_to_q15};
-    use rtfft::{OutputLayout, Q15Fft2dPlan, Q15Fft3dPlan};
 
     let (rows, cols) = (16, 15);
     for layout in [OutputLayout::Normal, OutputLayout::Transposed] {
-        let plan = Q15Fft2dPlan::with_layout(rows, cols, layout).unwrap();
+        let plan = rtfft::q15::Fft2dPlan::with_layout(rows, cols, layout).unwrap();
         for &(label, amp, fwd_floor) in &[("0dBFS", 0.9, 75.0), ("-40dBFS", 0.01, 72.0)] {
             let mut rng = Rng::new(0x2D15 + if amp < 0.1 { 55 } else { 0 });
             let in_re: Vec<i16> = (0..rows * cols)
@@ -604,7 +610,7 @@ fn nd_q15_2d_and_3d_meet_explicit_g2_floors() {
 
     // 3D 8x6x5 at 0 dBFS & -40 dBFS
     let (d0, d1, d2) = (8, 6, 5);
-    let p3 = Q15Fft3dPlan::new(d0, d1, d2).unwrap();
+    let p3 = rtfft::q15::Fft3dPlan::new(d0, d1, d2).unwrap();
     for &(label, amp, fwd_floor) in &[("0dBFS", 0.9, 75.0), ("-40dBFS", 0.01, 72.0)] {
         let mut rng = Rng::new(0x3D15 + if amp < 0.1 { 88 } else { 0 });
         let in3_re: Vec<i16> = (0..240).map(|_| f64_to_q15(amp * rng.next_f64())).collect();

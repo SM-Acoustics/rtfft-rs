@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Verification suite for `rtfft` `f32` engines (`RtFftPlan` + `RtFft` monolithic and staged
+//! Verification suite for `rtfft` `f32` engines (`f32::RfftPlan` + `RtFft` monolithic and staged
 //! vs independent `f64` DFT oracle, Parseval energy conservation, and boundary error contracts).
 
 #![cfg(feature = "f32")]
 
-use rtfft::{Backend, FftEngine, FftError, FftSize, RtFft, RtFftPlan};
+use rtfft::{Backend, FftEngine, FftError, FftSize, RtFft, f32::RfftPlan};
 use std::f64::consts::PI;
 
 struct Rng(u64);
@@ -144,11 +144,11 @@ fn via_trait<E: FftEngine>(engine: &E, size: FftSize) {
 
 #[test]
 fn plan_ergonomics_and_traits() {
-    assert_plan_send_sync::<RtFftPlan>();
+    assert_plan_send_sync::<RfftPlan>();
     assert_plan_send_sync::<RtFft>();
 
-    const BASELINE_PLAN: RtFftPlan = RtFftPlan::baseline(FftSize::N256);
-    const SCALAR_PLAN: RtFftPlan = RtFftPlan::scalar(FftSize::N256);
+    const BASELINE_PLAN: RfftPlan = RfftPlan::baseline(FftSize::N256);
+    const SCALAR_PLAN: RfftPlan = RfftPlan::scalar(FftSize::N256);
     assert_eq!(BASELINE_PLAN.size(), FftSize::N256);
     assert_eq!(BASELINE_PLAN.len(), 256);
     assert_eq!(BASELINE_PLAN.bins(), 129);
@@ -157,7 +157,7 @@ fn plan_ergonomics_and_traits() {
 
     let engine = RtFft::default();
     via_trait(&engine, FftSize::N128);
-    let auto_plan = RtFftPlan::new(FftSize::N128);
+    let auto_plan = RfftPlan::new(FftSize::N128);
     let via_engine = engine.plan(FftSize::N128);
     assert_eq!(auto_plan.name(), via_engine.name());
     assert_eq!(auto_plan.is_simd(), via_engine.is_simd());
@@ -302,7 +302,7 @@ fn error_contracts_reject_invalid_sizes_and_buffers() {
         Err(FftError::UnsupportedSize { size: 32768 })
     );
 
-    let plan = RtFftPlan::baseline(FftSize::N64);
+    let plan = RfftPlan::baseline(FftSize::N64);
     let x = [0.0f32; 65];
     let mut re = [0.0f32; 33];
     let mut im = [0.0f32; 33];

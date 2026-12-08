@@ -57,8 +57,6 @@ fn snr_db(ref_re: &[f64], ref_im: &[f64], re: &[f64], im: &[f64]) -> f64 {
 #[cfg(feature = "f32")]
 #[test]
 fn f32_twiddle_buf_and_large_odd_recurrence_snr() {
-    use rtfft::MixedCfftF32Plan;
-
     let sizes = [
         6, 12, 16, 24, 30, 32, 60, 120, 300, 480, 675, 864, 960, 1000, 1125, 1920, 2187, 3072, 3125,
     ];
@@ -73,7 +71,7 @@ fn f32_twiddle_buf_and_large_odd_recurrence_snr() {
             &in_im.iter().map(|&v| v as f64).collect::<Vec<_>>(),
         );
 
-        let plan = MixedCfftF32Plan::with_backend(n, Backend::auto()).unwrap();
+        let plan = rtfft::f32::MixedCfftPlan::with_backend(n, Backend::auto()).unwrap();
         let req = plan.twiddle_buf_len();
         if req > 0 {
             let mut short = vec![0.0f32; req - 1];
@@ -149,8 +147,6 @@ fn f32_twiddle_buf_and_large_odd_recurrence_snr() {
 #[cfg(feature = "f64")]
 #[test]
 fn f64_twiddle_buf_and_large_odd_recurrence_snr() {
-    use rtfft::MixedCfftF64Plan;
-
     let sizes = [
         6, 12, 16, 24, 30, 32, 60, 120, 300, 480, 675, 864, 960, 1000, 1125, 1920, 2187, 3072, 3125,
     ];
@@ -160,7 +156,7 @@ fn f64_twiddle_buf_and_large_odd_recurrence_snr() {
         let in_im: Vec<f64> = (0..n).map(|_| rng.next_f64()).collect();
         let (ref_re, ref_im) = oracle_dft(&in_re, &in_im);
 
-        let plan = MixedCfftF64Plan::with_backend(n, Backend::auto()).unwrap();
+        let plan = rtfft::f64::MixedCfftPlan::with_backend(n, Backend::auto()).unwrap();
         let mut tw_buf = vec![0.0f64; plan.twiddle_buf_len()];
         plan.init_twiddle_buf(&mut tw_buf).unwrap();
         let tw_plan = plan.with_twiddle_buf(&tw_buf).unwrap();

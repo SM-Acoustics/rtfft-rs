@@ -9,7 +9,7 @@ mod q31_bench;
 
 use microfft_bench::MicrofftBench;
 use realfft::{RealFftPlanner, num_complex::Complex};
-use rtfft::{Backend, FftSize, RtFftPlan};
+use rtfft::{Backend, FftSize, f32::RfftPlan};
 use std::hint::black_box;
 use std::time::Instant;
 use zldsp_fft::Rfft as ZlRfft;
@@ -70,7 +70,7 @@ pub(crate) fn median_of_batches(calls: usize, mut f: impl FnMut()) -> f64 {
 
 struct RtPlanBench {
     name: &'static str,
-    plan: RtFftPlan,
+    plan: RfftPlan,
     re: Vec<f32>,
     im: Vec<f32>,
     out: Vec<f32>,
@@ -79,7 +79,7 @@ struct RtPlanBench {
 
 impl RtPlanBench {
     fn new(name: &'static str, size: FftSize, backend: Backend) -> Self {
-        let plan = RtFftPlan::with_backend(size, backend);
+        let plan = RfftPlan::with_backend(size, backend);
         Self {
             name,
             plan,

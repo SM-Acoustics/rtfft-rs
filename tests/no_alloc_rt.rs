@@ -82,7 +82,7 @@ fn main() {
     ALLOCS.store(0, Ordering::SeqCst);
     TRACKING.store(true, Ordering::SeqCst);
 
-    let rplan = rtfft::RtFftPlan::with_backend(rtfft::FftSize::N256, backend);
+    let rplan = rtfft::f32::RfftPlan::with_backend(rtfft::FftSize::N256, backend);
     rplan
         .forward(&time_in, &mut spec_re, &mut spec_im, &mut scratch32)
         .unwrap();
@@ -90,7 +90,7 @@ fn main() {
         .inverse(&spec_re, &spec_im, &mut time_out, &mut scratch32)
         .unwrap();
 
-    let cplan32 = rtfft::CfftF32Plan::with_backend(64, backend).unwrap();
+    let cplan32 = rtfft::f32::CfftPlan::with_backend(64, backend).unwrap();
     cplan32
         .forward(
             &cre_in,
@@ -112,7 +112,7 @@ fn main() {
         )
         .unwrap();
 
-    let cplan64 = rtfft::CfftF64Plan::with_backend(64, backend).unwrap();
+    let cplan64 = rtfft::f64::CfftPlan::with_backend(64, backend).unwrap();
     cplan64
         .forward(
             &dre_in,
@@ -134,7 +134,7 @@ fn main() {
         )
         .unwrap();
 
-    let q31_plan = rtfft::q31::Q31FftPlan::new(rtfft::FftSize::N128).unwrap();
+    let q31_plan = rtfft::q31::RfftPlan::new(rtfft::FftSize::N128).unwrap();
     let exp31 = q31_plan
         .forward(&q31_in, &mut q31_re, &mut q31_im, &mut q31_scratch)
         .unwrap();
@@ -144,7 +144,7 @@ fn main() {
             .unwrap(),
     );
 
-    let q15_plan = rtfft::q15::Q15FftPlan::new(rtfft::FftSize::N128).unwrap();
+    let q15_plan = rtfft::q15::RfftPlan::new(rtfft::FftSize::N128).unwrap();
     let exp15 = q15_plan
         .forward(&q15_in, &mut q15_re, &mut q15_im, &mut q15_scratch)
         .unwrap();

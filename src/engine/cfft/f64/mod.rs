@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+// SPDX-License-Identifier: MPL-2.0
+
+//! IEEE 754 `f64` SIMD (`AoSoA<W>` over `f64x2`/`f64x4`/`f64x8`) and scalar power-of-two
+//! Complex FFT ([`CfftF64Plan`]) engine shared with the `f64` real FFT (`feature = "f64"`).
+
+pub(crate) mod aosoa;
+pub(crate) mod plan;
+pub(crate) mod scalar;
+mod vec;
+
+pub use plan::CfftF64Plan;
+pub(crate) use plan::{cfft_f64_ip_scalar, cfft_f64_ip_simd_body};

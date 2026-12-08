@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Verification suite for PR 2: public split-complex CFFT (`f32`, `f64`, `q31`, `q15`),
-//! `RtFftF64Plan`, Bailey Four-Step (`N > 16384`), and two-table `Theta(sqrt(N))` accuracy.
+//! `f64::RfftPlan`, Bailey Four-Step (`N > 16384`), and two-table `Theta(sqrt(N))` accuracy.
 
 #![cfg(any(feature = "f32", feature = "f64", feature = "q31", feature = "q15"))]
 
@@ -102,18 +102,18 @@ fn parseval_err_cplx(in_re: &[f64], in_im: &[f64], out_re: &[f64], out_im: &[f64
 #[cfg(feature = "f32")]
 #[test]
 fn cfft_f32_direct_and_four_step_match_oracle() {
-    use rtfft::{Backend, CfftF32Plan, FftError};
+    use rtfft::{Backend, FftError};
 
     assert_eq!(
-        CfftF32Plan::new(1).unwrap_err(),
+        rtfft::f32::CfftPlan::new(1).unwrap_err(),
         FftError::UnsupportedSize { size: 1 }
     );
     assert_eq!(
-        CfftF32Plan::new(48).unwrap_err(),
+        rtfft::f32::CfftPlan::new(48).unwrap_err(),
         FftError::UnsupportedSize { size: 48 }
     );
     assert_eq!(
-        CfftF32Plan::new(1 << 21).unwrap_err(),
+        rtfft::f32::CfftPlan::new(1 << 21).unwrap_err(),
         FftError::UnsupportedSize { size: 1 << 21 }
     );
 
@@ -124,7 +124,7 @@ fn cfft_f32_direct_and_four_step_match_oracle() {
 
     for &backend in &backends {
         for &n in &sizes {
-            let plan = CfftF32Plan::with_backend(n, backend).unwrap();
+            let plan = rtfft::f32::CfftPlan::with_backend(n, backend).unwrap();
             let mut rng = Rng::new(0xF32C_0001 ^ (n as u64));
             let in_re: Vec<f32> = (0..n).map(|_| rng.next_f64() as f32).collect();
             let in_im: Vec<f32> = (0..n).map(|_| rng.next_f64() as f32).collect();
@@ -186,20 +186,20 @@ fn cfft_f32_direct_and_four_step_match_oracle() {
 #[cfg(feature = "f64")]
 #[test]
 fn cfft_and_rfft_f64_exceed_290_db_and_parseval_1e13() {
-    use rtfft::{Backend, CfftF64Plan, FftError, RtFftF64Plan};
+    use rtfft::{Backend, FftError, f64::RfftPlan};
 
     let stage_rom = if cfg!(feature = "compact-fft-rom") {
         0
     } else {
         393_024
     };
-    assert_eq!(CfftF64Plan::rom_bytes(), 16_400 + stage_rom);
+    assert_eq!(rtfft::f64::CfftPlan::rom_bytes(), 16_400 + stage_rom);
     assert_eq!(
-        CfftF64Plan::new(3).unwrap_err(),
+        rtfft::f64::CfftPlan::new(3).unwrap_err(),
         FftError::UnsupportedSize { size: 3 }
     );
     assert_eq!(
-        RtFftF64Plan::new(2).unwrap_err(),
+        RfftPlan::new(2).unwrap_err(),
         FftError::UnsupportedSize { size: 2 }
     );
 
@@ -210,7 +210,7 @@ fn cfft_and_rfft_f64_exceed_290_db_and_parseval_1e13() {
 
     for &backend in &backends {
         for &n in &cfft_sizes {
-            let plan = CfftF64Plan::with_backend(n, backend).unwrap();
+            let plan = rtfft::f64::CfftPlan::with_backend(n, backend).unwrap();
             let mut rng = Rng::new(0xF64C_0002 ^ (n as u64));
             let in_re: Vec<f64> = (0..n).map(|_| rng.next_f64()).collect();
             let in_im: Vec<f64> = (0..n).map(|_| rng.next_f64()).collect();
@@ -257,7 +257,7 @@ fn cfft_and_rfft_f64_exceed_290_db_and_parseval_1e13() {
         }
 
         for &n in &[4usize, 16, 64, 256, 1024, 4096, 32768] {
-            let plan = RtFftF64Plan::with_backend(n, backend).unwrap();
+            let plan = RfftPlan::with_backend(n, backend).unwrap();
             let mut rng = Rng::new(0xF64A_0003 ^ (n as u64));
             let x: Vec<f64> = (0..n).map(|_| rng.next_f64()).collect();
             let zeros = vec![0.0f64; n];
@@ -312,21 +312,21 @@ fn cfft_and_rfft_f64_exceed_290_db_and_parseval_1e13() {
 #[test]
 fn q31_cfft_oracle_0dbfs_minus60dbfs_and_symmetric_saturation() {
     use rtfft::FftError;
-    use rtfft::q31::{Q31CfftPlan, f64_to_q31, q31_to_f64};
+    use rtfft::q31::{f64_to_q31, q31_to_f64};
 
-    assert_eq!(Q31CfftPlan::rom_bytes(), 2_052);
+    assert_eq!(rtfft::q31::CfftPlan::rom_bytes(), 2_052);
     assert_eq!(
-        Q31CfftPlan::new(2).unwrap_err(),
+        rtfft::q31::CfftPlan::new(2).unwrap_err(),
         FftError::UnsupportedSize { size: 2 }
     );
     assert_eq!(
-        Q31CfftPlan::new(4096).unwrap_err(),
+        rtfft::q31::CfftPlan::new(4096).unwrap_err(),
         FftError::UnsupportedSize { size: 4096 }
     );
 
     for log2n in 2..=11 {
         let n = 1usize << log2n;
-        let plan = Q31CfftPlan::new(n).unwrap();
+        let plan = rtfft::q31::CfftPlan::new(n).unwrap();
         for &(amp, tag) in &[(0.95f64, "0dBFS"), (0.001f64, "-60dBFS")] {
             let mut rng = Rng::new(0x0031_C000 ^ (n as u64) ^ (amp.to_bits()));
             let in_re: Vec<i32> = (0..n).map(|_| f64_to_q31(rng.next_f64() * amp)).collect();
@@ -399,21 +399,21 @@ fn q31_cfft_oracle_0dbfs_minus60dbfs_and_symmetric_saturation() {
 #[test]
 fn q15_cfft_oracle_0dbfs_and_low_level_no_collapse() {
     use rtfft::FftError;
-    use rtfft::q15::{Q15CfftPlan, f64_to_q15, q15_to_f64};
+    use rtfft::q15::{f64_to_q15, q15_to_f64};
 
-    assert_eq!(Q15CfftPlan::rom_bytes(), 1_026);
+    assert_eq!(rtfft::q15::CfftPlan::rom_bytes(), 1_026);
     assert_eq!(
-        Q15CfftPlan::new(2).unwrap_err(),
+        rtfft::q15::CfftPlan::new(2).unwrap_err(),
         FftError::UnsupportedSize { size: 2 }
     );
     assert_eq!(
-        Q15CfftPlan::new(4096).unwrap_err(),
+        rtfft::q15::CfftPlan::new(4096).unwrap_err(),
         FftError::UnsupportedSize { size: 4096 }
     );
 
     for log2n in 2..=11 {
         let n = 1usize << log2n;
-        let plan = Q15CfftPlan::new(n).unwrap();
+        let plan = rtfft::q15::CfftPlan::new(n).unwrap();
         let mut sc = vec![0i32; plan.scratch_len()];
         for &(amp, min_snr, tag) in &[(0.9f64, 62.0, "0dBFS"), (0.01f64, 48.0, "-40dBFS")] {
             let mut rng = Rng::new(0x0015_C000 ^ (n as u64) ^ amp.to_bits());

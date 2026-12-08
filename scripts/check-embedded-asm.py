@@ -46,7 +46,7 @@ FUNC_LABEL_RE = re.compile(r"^\s*\.type\s+([A-Za-z0-9_$.@]+),\s*[%@]function")
 LABEL_LINE_RE = re.compile(r"^([A-Za-z0-9_$.@]+):\s*$")
 END_FUNC_RE = re.compile(r"^\s*\.size\s+")
 
-# Documented legacy 2 KiB stack-backed convenience wrappers in `rtfft::q15::real`
+# Documented legacy 2 KiB stack-backed convenience wrappers in `src/engine/rfft/q15/real.rs`
 # (`rfft_q15_bfp` and `irfft_q15_bfp`, `[0i32; 512]` = 2048 B stack). Every other
 # function in the crate must stay strictly <= `max_stack` (512 B).
 LEGACY_2K_WRAPPER_RE = re.compile(r"(?:^|::|\d)(?:i?rfft_q15_bfp)(?:$|E)")

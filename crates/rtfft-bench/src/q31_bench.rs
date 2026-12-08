@@ -5,7 +5,7 @@
 
 use crate::{Sample, host_cpu, median_of_batches};
 use rtfft::FftSize;
-use rtfft::q31::{Q31FftPlan, f64_to_q31, q31_to_f64};
+use rtfft::q31::{RfftPlan, f64_to_q31, q31_to_f64};
 use std::hint::black_box;
 
 const Q31_SIZES: [FftSize; 6] = [
@@ -52,7 +52,7 @@ pub(crate) fn run_q31_bench(rounds: usize) {
         std::env::consts::ARCH,
         host_cpu(),
         rounds,
-        Q31FftPlan::rom_bytes()
+        RfftPlan::rom_bytes()
     );
     println!(
         "| N | steps | fwd min / med (ns) | inv min / med (ns) | total min / med (ns) | rt SNR (dB) |"
@@ -60,7 +60,7 @@ pub(crate) fn run_q31_bench(rounds: usize) {
     println!("|---:|---:|---:|---:|---:|---:|");
 
     for size in Q31_SIZES {
-        let plan = Q31FftPlan::new(size).unwrap();
+        let plan = RfftPlan::new(size).unwrap();
         let n = plan.len();
         let bins = plan.bins();
         let x = make_q31_signal(n, 0x5EED_0031 ^ (n as u64));

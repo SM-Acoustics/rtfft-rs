@@ -7,7 +7,7 @@
 
 use rtfft::{Backend, FftError};
 #[cfg(any(feature = "std", target_arch = "x86", target_arch = "x86_64"))]
-use rtfft::{FftSize, RtFftPlan};
+use rtfft::{FftSize, f32::RfftPlan};
 #[cfg(any(feature = "std", target_arch = "x86", target_arch = "x86_64"))]
 use std::f64::consts::PI;
 
@@ -57,7 +57,7 @@ fn oracle_rfft_f64(x: &[f32]) -> (Vec<f64>, Vec<f64>) {
 #[cfg(any(feature = "std", target_arch = "x86", target_arch = "x86_64"))]
 fn verify_backend_all_sizes(backend: Backend) {
     for &size in &FftSize::ALL {
-        let plan = RtFftPlan::with_backend(size, backend);
+        let plan = RfftPlan::with_backend(size, backend);
         let n = size.len();
         let bins = size.bins();
         let x = deterministic_signal(n, 0xA050_A804 ^ n as u64);

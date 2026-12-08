@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Metrological verification suite for `rtfft::q15` (`Q15FftPlan` + BFP-16 monolithic and
+//! Metrological verification suite for `rtfft::q15` (`q15::RfftPlan` + BFP-16 monolithic and
 //! staged vs `f64` DFT oracle, Parseval energy check, BFP headroom, error contracts, and helpers).
 
 #![cfg(feature = "q15")]
 
 use rtfft::q15::{
-    MAX_FIXED_FFT, Q15FftPlan, Q15StepState, bfp_downscale_i32_stage, f32_to_q15, f64_to_q15,
+    MAX_FIXED_FFT, RfftPlan, StepState, bfp_downscale_i32_stage, f32_to_q15, f64_to_q15,
     fixed_fft_rom_bytes, fixed_fft_scratch_len_i32, fixed_fft_staged_steps,
     fixed_fft_supports_size, irfft_q15_bfp, irfft_q15_bfp_step_with_scratch,
     irfft_q15_bfp_with_scratch, mul_q15, q15_to_f32, q15_to_f64, rfft_q15_bfp,
@@ -60,10 +60,10 @@ const fn assert_plan_traits<T: Send + Sync + Copy + Clone>() {}
 
 #[test]
 fn q15_plan_ergonomics_and_capability_contract() {
-    assert_plan_traits::<Q15FftPlan>();
-    assert_plan_traits::<Q15StepState>();
+    assert_plan_traits::<RfftPlan>();
+    assert_plan_traits::<StepState>();
 
-    const CONST_PLAN: Q15FftPlan = match Q15FftPlan::new(FftSize::N256) {
+    const CONST_PLAN: RfftPlan = match RfftPlan::new(FftSize::N256) {
         Ok(p) => p,
         Err(_) => panic!("N256 must be supported"),
     };
@@ -75,7 +75,7 @@ fn q15_plan_ergonomics_and_capability_contract() {
     assert_eq!(CONST_PLAN.forward_scratch_len(), 512);
     assert_eq!(CONST_PLAN.inverse_scratch_len(), 512);
     assert_eq!(CONST_PLAN.steps(), 8);
-    assert_eq!(Q15FftPlan::rom_bytes(), 1_026);
+    assert_eq!(RfftPlan::rom_bytes(), 1_026);
     assert_eq!(fixed_fft_rom_bytes(), 1_026);
     assert_eq!(MAX_FIXED_FFT, 2048);
 
@@ -85,14 +85,14 @@ fn q15_plan_ergonomics_and_capability_contract() {
         assert_eq!(fixed_fft_scratch_len_i32(size), 2 * size.len());
         assert_eq!(fixed_fft_staged_steps(size), size.log2() as usize);
         if supported {
-            let plan = Q15FftPlan::new(size).unwrap();
+            let plan = RfftPlan::new(size).unwrap();
             assert_eq!(plan.len(), size.len());
             assert_eq!(plan.bins(), size.bins());
             assert_eq!(plan.scratch_len(), 2 * size.len());
             assert_eq!(plan.steps(), size.log2() as usize);
         } else {
             assert_eq!(
-                Q15FftPlan::new(size),
+                RfftPlan::new(size),
                 Err(FftError::UnsupportedSize { size: size.len() })
             );
         }
@@ -102,7 +102,7 @@ fn q15_plan_ergonomics_and_capability_contract() {
 #[test]
 fn q15_oracle_snr_parseval_and_roundtrip_all_sizes() {
     for &size in &SUPPORTED_SIZES {
-        let plan = Q15FftPlan::new(size).unwrap();
+        let plan = RfftPlan::new(size).unwrap();
         let n = plan.len();
         let bins = plan.bins();
         let mut spec_re = vec![0i16; bins];
@@ -235,7 +235,7 @@ fn q15_oracle_snr_parseval_and_roundtrip_all_sizes() {
 fn q15_staged_matches_monolithic_bit_identical_all_sizes() {
     let mut seed = 0x0016_0015u64;
     for &size in &SUPPORTED_SIZES {
-        let plan = Q15FftPlan::new(size).unwrap();
+        let plan = RfftPlan::new(size).unwrap();
         let n = plan.len();
         let bins = plan.bins();
         let steps = plan.steps();
@@ -271,7 +271,7 @@ fn q15_staged_matches_monolithic_bit_identical_all_sizes() {
             let mut staged_re = vec![0i16; bins];
             let mut staged_im = vec![0i16; bins];
             let mut sc_staged = vec![0i32; plan.scratch_len()];
-            let mut fstate = Q15StepState::new();
+            let mut fstate = StepState::new();
             let mut staged_exp = None;
             for step in 0..steps {
                 let t_slice: &[i16] = if step == 0 { time_in } else { &[] };
@@ -305,7 +305,7 @@ fn q15_staged_matches_monolithic_bit_identical_all_sizes() {
                 .unwrap();
 
             let mut staged_out = vec![0i16; n];
-            let mut istate = Q15StepState::new();
+            let mut istate = StepState::new();
             let mut staged_sats = None;
             for step in 0..steps {
                 let o_slice: &mut [i16] = if step + 1 == steps {
@@ -350,7 +350,7 @@ fn q15_error_contracts_and_helpers() {
         let mut im = vec![0i16; bins];
         let mut out = vec![0i16; n];
         let mut sc = vec![0i32; fixed_fft_scratch_len_i32(bad)];
-        let mut st = Q15StepState::new();
+        let mut st = StepState::new();
         assert_eq!(
             rfft_q15_bfp_with_scratch(bad, &sig, &mut re, &mut im, &mut sc),
             Err(FftError::UnsupportedSize { size: n })
@@ -369,7 +369,7 @@ fn q15_error_contracts_and_helpers() {
         );
     }
 
-    let plan = Q15FftPlan::new(FftSize::N64).unwrap();
+    let plan = RfftPlan::new(FftSize::N64).unwrap();
     let n = plan.len();
     let bins = plan.bins();
     let sig = vec![0i16; n];
@@ -377,7 +377,7 @@ fn q15_error_contracts_and_helpers() {
     let mut im = vec![0i16; bins];
     let mut out = vec![0i16; n];
     let mut sc = vec![0i32; plan.scratch_len()];
-    let mut st = Q15StepState::new();
+    let mut st = StepState::new();
 
     assert_eq!(
         plan.forward(&sig[..n - 1], &mut re, &mut im, &mut sc),

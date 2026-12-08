@@ -10,17 +10,37 @@
 //! audio, embedded DSP, FPU-less microcontrollers, scientific computing, and spectral
 //! applications share one verified FFT foundation without mandatory heap allocation.
 //!
+//! ## API
+//! One module per numeric domain, with the same plan names in each:
+//!
+//! | Plan | `f32` | `f64` | `q31` | `q15` |
+//! |---|:-:|:-:|:-:|:-:|
+//! | `RfftPlan` (power-of-two real FFT) | yes | yes | yes | yes |
+//! | `CfftPlan` (power-of-two split-complex FFT) | yes | yes | yes | yes |
+//! | `MixedRfftPlan` / `MixedCfftPlan` (5-smooth `N`) | yes | yes | yes | yes |
+//! | `MixedCfftWithTwiddles` (caller-owned twiddle table) | yes | yes | | |
+//! | `BluesteinPlan` (any `N >= 2`, including primes) | yes | yes | yes | yes |
+//! | `Fft2dPlan` / `Fft3dPlan` | yes | yes | yes | yes |
+//! | `Rfft2dPlan` / `Rfft3dPlan` | yes | yes | | |
+//! | `StepState` (time-distributed staged RFFT) | | | yes | yes |
+//! | `OwnedBluestein` (`feature = "alloc"`) | yes | yes | yes | yes |
+//!
+//! The `f32` domain is the default and its plans, `RtFft` and `FftEngine` are also
+//! re-exported at the crate root. Domain-independent items (`Backend`, `Level`,
+//! [`FftError`], [`FftSize`], [`OutputLayout`], 5-smooth and Bluestein sizing helpers) live at
+//! the root only. The `0.1.0` flat names (`CfftF32Plan`, `Q31FftPlan`, ...) remain as
+//! deprecated aliases in [`compat`].
+//!
 //! ## Core Guarantees
 //! - `#![no_std]` and `#![forbid(unsafe_code)]`; all core plans are 100% `no_alloc` with
 //!   caller-supplied scratch buffers (`feature = "alloc"` is strictly opt-in and only adds
-//!   ergonomic heap-owning Bluestein wrappers such as `OwnedBluestein*`).
-//! - `f32` (default): `RtFft` / `RtFftPlan` real FFT (`N = 64 ..= 16384`, monolithic &
-//!   time-distributed staged `forward_step` / `inverse_step`), `CfftF32Plan` (`N = 2 ..= 2^20`
-//!   via Bailey Four-Step), `MixedCfftF32Plan` / `MixedRfftF32Plan`, `BluesteinF32Plan`, and
-//!   2D/3D (`Fft2dF32Plan`, `Rfft2dF32Plan`, `Fft3dF32Plan`, `Rfft3dF32Plan`).
-//! - `f64`: `CfftF64Plan` / `RtFftF64Plan` (`N = 2 ..= 2^20`, `16,400 B` two-table ROM plus
-//!   `393,024 B` per-stage Radix-4 rows without `compact-fft-rom`, `AoSoA<W>` SIMD),
-//!   `MixedCfftF64Plan` / `MixedRfftF64Plan`, `BluesteinF64Plan`, and 2D/3D.
+//!   the ergonomic heap-owning `OwnedBluestein` wrappers).
+//! - `f32` (default): `RtFft` / `f32::RfftPlan` real FFT (`N = 64 ..= 16384`, monolithic &
+//!   time-distributed staged `forward_step` / `inverse_step`), `f32::CfftPlan`
+//!   (`N = 2 ..= 2^20` via Bailey Four-Step), mixed-radix, Bluestein and 2D/3D plans.
+//! - `f64`: `f64::CfftPlan` / `f64::RfftPlan` (`N = 2 ..= 2^20`, `16,400 B` two-table ROM plus
+//!   `393,024 B` per-stage Radix-4 rows without `compact-fft-rom`, `AoSoA<W>` SIMD), mixed-radix,
+//!   Bluestein and 2D/3D plans.
 //! - FPU-free `q31` (`2,052 B` ROM) and `q15` (`1,026 B` ROM): power-of-two RFFT/CFFT
 //!   (`N = 64 ..= 2048` / `4 ..= 2048`), 5-smooth mixed-radix, Bluestein arbitrary-N, and
 //!   per-pencil BFP 2D/3D transforms. With `--no-default-features --features q31` (or `q15`),
@@ -30,6 +50,10 @@
 //!   hosts to select AoSoA-4 vs AoSoA-8 automatically.
 //! - Split-complex (`SoA`) spectra of length `N / 2 + 1` ([`FftSize::bins`]) for real transforms,
 //!   with zero DC and Nyquist imaginary parts.
+//!
+//! ## Source layout
+//! `error` <- `dsp` <- `plan` <- `engine`, each importing only the layers to its left; this
+//! file and the domain modules are the only facade (see `docs/ARCHITECTURE.md`).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -43,179 +67,83 @@ extern crate alloc;
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
 
-#[cfg(any(feature = "f32", feature = "f64"))]
-mod arch_policy;
-#[cfg(all(feature = "f32", feature = "std"))]
-mod autotune;
-#[cfg(any(feature = "f32", feature = "f64"))]
-pub mod backend;
-pub mod bluestein;
-#[cfg(any(feature = "f32", feature = "f64"))]
-pub mod cfft;
+mod dsp;
+mod engine;
+mod error;
+mod plan;
+
+pub mod compat;
 #[cfg(feature = "f32")]
-mod engines;
-pub mod error;
+pub mod f32;
 #[cfg(feature = "f64")]
-pub mod f64_fft;
-pub mod fft;
-#[cfg(any(feature = "q31", feature = "q15"))]
-mod fixed_round;
-pub mod mixed_radix;
-pub mod nd;
+pub mod f64;
 #[cfg(feature = "q15")]
 pub mod q15;
 #[cfg(feature = "q31")]
 pub mod q31;
-#[cfg(feature = "f32")]
-pub mod rt_fft;
-#[cfg(feature = "f32")]
-mod tables;
-#[cfg(any(feature = "f32", feature = "f64"))]
-mod transpose;
-#[cfg(any(feature = "f32", feature = "f64"))]
-mod two_table;
 
 #[cfg(any(feature = "f32", feature = "f64"))]
-pub use backend::Backend;
-#[cfg(feature = "f32")]
-pub use bluestein::BluesteinF32Plan;
-#[cfg(feature = "f64")]
-pub use bluestein::BluesteinF64Plan;
-#[cfg(all(feature = "alloc", feature = "f32"))]
-pub use bluestein::OwnedBluesteinF32;
-#[cfg(all(feature = "alloc", feature = "f64"))]
-pub use bluestein::OwnedBluesteinF64;
-#[cfg(all(feature = "alloc", feature = "q15"))]
-pub use bluestein::OwnedQ15Bluestein;
-#[cfg(all(feature = "alloc", feature = "q31"))]
-pub use bluestein::OwnedQ31Bluestein;
-#[cfg(feature = "q15")]
-pub use bluestein::Q15BluesteinPlan;
-#[cfg(feature = "q31")]
-pub use bluestein::Q31BluesteinPlan;
-pub use bluestein::{
-    MAX_BLUESTEIN_SIZE, bluestein_conv_len, bluestein_fixed_plan_len, bluestein_float_plan_len,
-};
-#[cfg(feature = "f32")]
-pub use cfft::CfftF32Plan;
+pub use dsp::backend::Backend;
 pub use error::FftError;
-#[cfg(feature = "f64")]
-pub use f64_fft::{CfftF64Plan, RtFftF64Plan};
+#[cfg(feature = "f32")]
+pub use f32::{
+    BluesteinPlan, CfftPlan, Fft2dPlan, Fft3dPlan, FftEngine, MixedCfftPlan, MixedCfftWithTwiddles,
+    MixedRfftPlan, Rfft2dPlan, Rfft3dPlan, RfftPlan, RtFft,
+};
 #[cfg(any(feature = "f32", feature = "f64"))]
 pub use fearless_simd::Level;
-#[cfg(feature = "f32")]
-pub use fft::FftEngine;
-pub use fft::FftSize;
-pub use mixed_radix::{MAX_MIXED_RADIX_SIZE, is_smooth_235};
-#[cfg(feature = "f32")]
-pub use mixed_radix::{MixedCfftF32Plan, MixedCfftF32WithTwiddles, MixedRfftF32Plan};
-#[cfg(feature = "f64")]
-pub use mixed_radix::{MixedCfftF64Plan, MixedCfftF64WithTwiddles, MixedRfftF64Plan};
-#[cfg(feature = "q15")]
-pub use mixed_radix::{Q15MixedCfftPlan, Q15MixedRfftPlan};
-#[cfg(feature = "q31")]
-pub use mixed_radix::{Q31MixedCfftPlan, Q31MixedRfftPlan};
-pub use nd::OutputLayout;
-#[cfg(feature = "f32")]
-pub use nd::{Fft2dF32Plan, Fft3dF32Plan, Rfft2dF32Plan, Rfft3dF32Plan};
-#[cfg(feature = "f64")]
-pub use nd::{Fft2dF64Plan, Fft3dF64Plan, Rfft2dF64Plan, Rfft3dF64Plan};
-#[cfg(feature = "q15")]
-pub use nd::{Q15Fft2dPlan, Q15Fft3dPlan};
-#[cfg(feature = "q31")]
-pub use nd::{Q31Fft2dPlan, Q31Fft3dPlan};
-#[cfg(feature = "q15")]
-pub use q15::{Q15CfftPlan, Q15FftPlan, Q15StepState};
-#[cfg(feature = "q31")]
-pub use q31::{Q31CfftPlan, Q31FftPlan, Q31StepState};
-#[cfg(feature = "f32")]
-pub use rt_fft::{RtFft, RtFftPlan};
+pub use plan::factor::{MAX_MIXED_RADIX_SIZE, is_smooth_235};
+pub use plan::fft::FftSize;
+pub use plan::layout::OutputLayout;
+pub use plan::sizing::{
+    MAX_BLUESTEIN_SIZE, bluestein_conv_len, bluestein_fixed_plan_len, bluestein_float_plan_len,
+};
 
-/// Hidden benchmark hooks for `crates/rtfft-bench` (AoSoA-4 / AoSoA-8 / wide SoA A/B only).
+// Deprecated `0.1.0` flat names (see `compat`).
+#[cfg(all(feature = "alloc", feature = "f32"))]
+#[doc(hidden)]
+#[allow(deprecated)]
+pub use compat::OwnedBluesteinF32;
+#[cfg(all(feature = "alloc", feature = "f64"))]
+#[doc(hidden)]
+#[allow(deprecated)]
+pub use compat::OwnedBluesteinF64;
+#[cfg(all(feature = "alloc", feature = "q15"))]
+#[doc(hidden)]
+#[allow(deprecated)]
+pub use compat::OwnedQ15Bluestein;
+#[cfg(all(feature = "alloc", feature = "q31"))]
+#[doc(hidden)]
+#[allow(deprecated)]
+pub use compat::OwnedQ31Bluestein;
+#[cfg(feature = "f32")]
+#[doc(hidden)]
+#[allow(deprecated)]
+pub use compat::{
+    BluesteinF32Plan, CfftF32Plan, Fft2dF32Plan, Fft3dF32Plan, MixedCfftF32Plan,
+    MixedCfftF32WithTwiddles, MixedRfftF32Plan, Rfft2dF32Plan, Rfft3dF32Plan, RtFftPlan,
+};
+#[cfg(feature = "f64")]
+#[doc(hidden)]
+#[allow(deprecated)]
+pub use compat::{
+    BluesteinF64Plan, CfftF64Plan, Fft2dF64Plan, Fft3dF64Plan, MixedCfftF64Plan,
+    MixedCfftF64WithTwiddles, MixedRfftF64Plan, Rfft2dF64Plan, Rfft3dF64Plan, RtFftF64Plan,
+};
+#[cfg(feature = "q15")]
+#[doc(hidden)]
+#[allow(deprecated)]
+pub use compat::{
+    Q15BluesteinPlan, Q15CfftPlan, Q15Fft2dPlan, Q15Fft3dPlan, Q15FftPlan, Q15MixedCfftPlan,
+    Q15MixedRfftPlan, Q15StepState,
+};
+#[cfg(feature = "q31")]
+#[doc(hidden)]
+#[allow(deprecated)]
+pub use compat::{
+    Q31BluesteinPlan, Q31CfftPlan, Q31Fft2dPlan, Q31Fft3dPlan, Q31FftPlan, Q31MixedCfftPlan,
+    Q31MixedRfftPlan, Q31StepState,
+};
 #[doc(hidden)]
 #[cfg(all(feature = "__internal_bench", feature = "f32"))]
-pub mod __internal_bench {
-    use crate::engines::aosoa::{
-        rfft_forward_aosoa4, rfft_forward_aosoa8, rfft_inverse_aosoa4, rfft_inverse_aosoa8,
-    };
-    use crate::engines::soa_wide::{rfft_forward_soa_wide, rfft_inverse_soa_wide};
-    use fearless_simd::Simd;
-
-    /// Benchmarks the wide SoA forward kernel (AVX-512 `N < 4096`) under an active SIMD context.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn soa_wide_forward<S: Simd>(
-        simd: S,
-        time_in: &[f32],
-        spec_re: &mut [f32],
-        spec_im: &mut [f32],
-        scratch: &mut [f32],
-        m: usize,
-    ) {
-        rfft_forward_soa_wide(simd, time_in, spec_re, spec_im, scratch, m);
-    }
-
-    /// Benchmarks the wide SoA inverse kernel under an active SIMD context.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn soa_wide_inverse<S: Simd>(
-        simd: S,
-        spec_re: &[f32],
-        spec_im: &[f32],
-        time_out: &mut [f32],
-        scratch: &mut [f32],
-        m: usize,
-    ) {
-        rfft_inverse_soa_wide(simd, spec_re, spec_im, time_out, scratch, m);
-    }
-
-    /// Benchmarks internal AoSoA-4 forward kernel directly under an active SIMD context.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn aosoa4_forward<S: Simd>(
-        simd: S,
-        time_in: &[f32],
-        spec_re: &mut [f32],
-        spec_im: &mut [f32],
-        scratch: &mut [f32],
-        m: usize,
-    ) {
-        rfft_forward_aosoa4(simd, time_in, spec_re, spec_im, scratch, m);
-    }
-
-    /// Benchmarks internal AoSoA-4 inverse kernel directly under an active SIMD context.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn aosoa4_inverse<S: Simd>(
-        simd: S,
-        spec_re: &[f32],
-        spec_im: &[f32],
-        time_out: &mut [f32],
-        scratch: &mut [f32],
-        m: usize,
-    ) {
-        rfft_inverse_aosoa4(simd, spec_re, spec_im, time_out, scratch, m);
-    }
-
-    /// Benchmarks internal AoSoA-8 forward kernel directly under an active SIMD context.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn aosoa8_forward<S: Simd>(
-        simd: S,
-        time_in: &[f32],
-        spec_re: &mut [f32],
-        spec_im: &mut [f32],
-        scratch: &mut [f32],
-        m: usize,
-    ) {
-        rfft_forward_aosoa8(simd, time_in, spec_re, spec_im, scratch, m);
-    }
-
-    /// Benchmarks internal AoSoA-8 inverse kernel directly under an active SIMD context.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn aosoa8_inverse<S: Simd>(
-        simd: S,
-        spec_re: &[f32],
-        spec_im: &[f32],
-        time_out: &mut [f32],
-        scratch: &mut [f32],
-        m: usize,
-    ) {
-        rfft_inverse_aosoa8(simd, spec_re, spec_im, time_out, scratch, m);
-    }
-}
+pub use engine::rfft::f32::bench_hooks as __internal_bench;
