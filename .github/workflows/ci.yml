@@ -124,3 +124,39 @@ jobs:
               python3 scripts/check-embedded-asm.py --arch "$arch" --max-stack 512 --forbid-softfloat --check-hot-panics $asm_files
             done
           done
+
+  bit-parity:
+    name: Bit parity vs b888343 (${{ matrix.os }}, native SIMD)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      BASE_REV: b888343ba4d46f4b98ce73f56ce52d06ddbb93da
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Hash native-backend outputs of the base and this head on the same runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/sm-audit
+          git worktree add ../rtfft-base "$BASE_REV"
+          # The harness uses only legacy names that exist on both sides.
+          cp tests/bit_parity.rs ../rtfft-base/tests/
+          cp tests/golden/bit_parity_b888343*.txt ../rtfft-base/tests/golden/
+          export SM_PARITY_BACKEND=auto
+          SM_PARITY_OUT="$PWD/target/sm-audit/parity_head.txt" cargo test --release --all-features --test bit_parity
+          (cd ../rtfft-base && SM_PARITY_OUT="$OLDPWD/target/sm-audit/parity_base.txt" cargo test --release --all-features --test bit_parity)
+          test -s target/sm-audit/parity_base.txt && test -s target/sm-audit/parity_head.txt
+          diff -u target/sm-audit/parity_base.txt target/sm-audit/parity_head.txt
+          echo "bit-identical: $(wc -l < target/sm-audit/parity_head.txt) native cases"
+      - name: Upload parity hashes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bit-parity-${{ matrix.os }}
+          path: target/sm-audit/parity_*.txt
