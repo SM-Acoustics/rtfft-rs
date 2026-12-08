@@ -51,6 +51,8 @@ mod f64_simd;
 mod q15_plan;
 #[cfg(feature = "q31")]
 mod q31_plan;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod stockham_io;
 #[cfg(any(feature = "q31", feature = "q15"))]
 pub(crate) mod trig_fixed;
 #[cfg(any(feature = "f32", feature = "f64"))]
