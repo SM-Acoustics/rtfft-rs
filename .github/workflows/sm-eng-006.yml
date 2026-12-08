@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+# SPDX-License-Identifier: MPL-2.0
+
+name: CI (SM-ENG-006 Floor)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    uses: SM-Acoustics/.github/.github/workflows/sm-rust-hygiene.yml@main
+    with:
+      check_layering: false
+
+  feature-matrix:
+    uses: SM-Acoustics/.github/.github/workflows/sm-rust-feature-matrix.yml@main
+    with:
+      msrv: "1.89.0"
+      feature_sets: '["", "f32", "f64", "q31", "q15", "f32,compact-fft-rom", "f32,avx2-wide", "f32,std"]'
+
+  rt-and-numerics:
+    uses: SM-Acoustics/.github/.github/workflows/sm-rust-rt-and-numerics.yml@main
+    with:
+      test_feature_sets: '["--no-default-features --features q31", "--no-default-features --features q15", "--all-features"]'
+      run_release_overflow_checks: true
+
+  embedded-fpu-guard:
+    uses: SM-Acoustics/.github/.github/workflows/sm-rust-embedded-fpu-guard.yml@main
+    with:
+      fpu_less_features: '["q31", "q15"]'
+      fpu_features: "f32,compact-fft-rom"
+      check_tree_isolation: true
