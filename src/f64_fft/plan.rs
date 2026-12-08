@@ -72,10 +72,14 @@ impl CfftF64Plan {
         pow2_cfft_scratch_len(self.len)
     }
 
-    /// Exact two-table `f64` twiddle ROM size in bytes (`16,400 B`).
+    /// Exact `f64` twiddle ROM size in bytes: the `16,400 B` two-table, plus the `393,024 B`
+    /// contiguous per-stage Radix-4 rows (`N <= 16384` stages) unless `compact-fft-rom` is on.
     #[must_use]
     #[inline]
     pub const fn rom_bytes() -> usize {
+        #[cfg(not(feature = "compact-fft-rom"))]
+        return crate::two_table::TWO_TABLE_F64_ROM_BYTES + super::rom::TW_R4_F64_BYTES;
+        #[cfg(feature = "compact-fft-rom")]
         crate::two_table::TWO_TABLE_F64_ROM_BYTES
     }
 

@@ -7,6 +7,8 @@
 pub(crate) mod aosoa;
 mod plan;
 mod rfft_plan;
+#[cfg(not(feature = "compact-fft-rom"))]
+pub(crate) mod rom;
 pub(crate) mod scalar;
 mod vec;
 

@@ -11,9 +11,7 @@ use super::scalar::{
     cfft_direct_f64_in_place_scalar, cfft_direct_f64_scalar, pass0_r4_f64_scalar,
     pass0_r8_f64_scalar, stage_r4_f64_scalar,
 };
-use super::vec::{
-    F64Vec, load_r4_tw_f64, pass0_r4_to_aosoa_f64, pass0_r8_to_aosoa_f64, r4_bfly_f64,
-};
+use super::vec::{F64Vec, pass0_r4_to_aosoa_f64, pass0_r8_to_aosoa_f64, r4_bfly_f64, r4_tw_iter};
 use fearless_simd::{Simd, f64x2, f64x4, f64x8, prelude::*};
 
 /// Executes a split-scratch AoSoA-`W` out-of-place `f64` power-of-two CFFT (`16 <= n <= 16384`).
@@ -206,7 +204,9 @@ fn stage_r4_s4_soa_to_aosoa8_f64<S: Simd, const INV: bool>(
     let q = n >> 2;
     let blocks = q >> 2;
     let half_blocks = blocks >> 1;
-    let tw = load_r4_tw_f64::<S, f64x4<S>, 4>(simd, 16, 0);
+    let Some(tw) = r4_tw_iter::<S, f64x4<S>, 4>(simd, 16).next() else {
+        return;
+    };
     for p in 0..blocks {
         let i0 = p << 2;
         let (a0r, a0i) = (
@@ -262,9 +262,8 @@ fn stage_r4_aosoa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>
     let s_f = s << 1;
     let step_f = span << 1;
 
-    let mut k = 0;
-    while k < s {
-        let tw = load_r4_tw_f64::<S, V, W>(simd, span, k);
+    for (kc, tw) in r4_tw_iter::<S, V, W>(simd, span).enumerate() {
+        let k = kc * W;
         let kf = k << 1;
         for p in 0..blocks {
             let i_lo = p * s_f + kf;
@@ -288,7 +287,6 @@ fn stage_r4_aosoa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>
                 V::st_pkt(y3r, y3i, &mut dst_hi[o + 3 * s_f..]);
             }
         }
-        k += W;
     }
 }
 
@@ -305,9 +303,8 @@ fn stage_r4_aosoa_final_to_soa<S: Simd, V: F64Vec<S, W>, const W: usize, const I
     let q = n >> 2;
     let span = s << 2;
     let q_f = q << 1;
-    let mut k = 0;
-    while k < s {
-        let tw = load_r4_tw_f64::<S, V, W>(simd, span, k);
+    for (kc, tw) in r4_tw_iter::<S, V, W>(simd, span).enumerate() {
+        let k = kc * W;
         let kf = k << 1;
         let (a0r, a0i) = V::ld_pkt(simd, &src_lo[kf..]);
         let (x1r, x1i) = V::ld_pkt(simd, &src_lo[q_f + kf..]);
@@ -323,7 +320,6 @@ fn stage_r4_aosoa_final_to_soa<S: Simd, V: F64Vec<S, W>, const W: usize, const I
         y2i.st(&mut dst_im[k + 2 * s..]);
         y3r.st(&mut dst_re[k + 3 * s..]);
         y3i.st(&mut dst_im[k + 3 * s..]);
-        k += W;
     }
 }
 
@@ -340,9 +336,8 @@ fn stage_r4_soa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
     let q = n >> 2;
     let blocks = q / s;
     let span = s << 2;
-    let mut k = 0;
-    while k < s {
-        let tw = load_r4_tw_f64::<S, V, W>(simd, span, k);
+    for (kc, tw) in r4_tw_iter::<S, V, W>(simd, span).enumerate() {
+        let k = kc * W;
         for p in 0..blocks {
             let i0 = p * s + k;
             let o0 = p * span + k;
@@ -370,6 +365,5 @@ fn stage_r4_soa_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
             y3r.st(&mut dst_re[o0 + 3 * s..]);
             y3i.st(&mut dst_im[o0 + 3 * s..]);
         }
-        k += W;
     }
 }

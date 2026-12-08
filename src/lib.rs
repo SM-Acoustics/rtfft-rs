@@ -18,8 +18,9 @@
 //!   time-distributed staged `forward_step` / `inverse_step`), `CfftF32Plan` (`N = 2 ..= 2^20`
 //!   via Bailey Four-Step), `MixedCfftF32Plan` / `MixedRfftF32Plan`, `BluesteinF32Plan`, and
 //!   2D/3D (`Fft2dF32Plan`, `Rfft2dF32Plan`, `Fft3dF32Plan`, `Rfft3dF32Plan`).
-//! - `f64`: `CfftF64Plan` / `RtFftF64Plan` (`N = 2 ..= 2^20`, `16,400 B` two-table ROM,
-//!   `AoSoA<W>` SIMD), `MixedCfftF64Plan` / `MixedRfftF64Plan`, `BluesteinF64Plan`, and 2D/3D.
+//! - `f64`: `CfftF64Plan` / `RtFftF64Plan` (`N = 2 ..= 2^20`, `16,400 B` two-table ROM plus
+//!   `393,024 B` per-stage Radix-4 rows without `compact-fft-rom`, `AoSoA<W>` SIMD),
+//!   `MixedCfftF64Plan` / `MixedRfftF64Plan`, `BluesteinF64Plan`, and 2D/3D.
 //! - FPU-free `q31` (`2,052 B` ROM) and `q15` (`1,026 B` ROM): power-of-two RFFT/CFFT
 //!   (`N = 64 ..= 2048` / `4 ..= 2048`), 5-smooth mixed-radix, Bluestein arbitrary-N, and
 //!   per-pencil BFP 2D/3D transforms. With `--no-default-features --features q31` (or `q15`),
