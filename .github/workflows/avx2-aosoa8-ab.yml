@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 # SPDX-License-Identifier: MPL-2.0
 
-# AoSoA-4 + FMA vs AoSoA-8, both at the AVX2 level, on GitHub-hosted x86-64 runners (issue #4).
+# AoSoA-4 + FMA vs AoSoA-8 at the AVX2 level, and wide SoA vs AoSoA-8 at the AVX-512 level when
+# the runner has it, on GitHub-hosted x86-64 runners (issue #4).
 # Each matrix job may land on a different CPU; the binary prints the model.
 name: AVX2 AoSoA-8 A/B
 
@@ -9,7 +10,10 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main]
-    paths: [.github/workflows/avx2-aosoa8-ab.yml]
+    paths:
+      - .github/workflows/avx2-aosoa8-ab.yml
+      - crates/rtfft-bench/src/bin/aosoa8_ab.rs
+      - src/arch_policy.rs
 
 env:
   CARGO_TERM_COLOR: always

@@ -4,12 +4,13 @@
 //! AoSoA-`W` (`[re(W), im(W)]` packets of `2 * W` floats) Stockham Radix-4 / Radix-8 real FFT
 //! kernel, generic over the packet width:
 //! - `W = 4` (`f32x4`, 32 B packets): AArch64 NEON, x86 SSE4.2, x86-64 AVX2+FMA, WASM128.
-//! - `W = 8` (`f32x8`, 64 B packets): oracle-tested but **not dispatched**. At the AVX2 level
+//! - `W = 8` (`f32x8`, 64 B packets): dispatched on AVX-512 from `N = 4096`
+//!   (`arch_policy::AVX512_AOSOA8_MIN_M`), where the wide SoA kernel's 16 plane streams alias in
+//!   L1d, and on AVX2 only on request (`avx2_wide`). At the AVX2 level
 //!   (`aosoa8_vs_aosoa4_avx2`, `.github/workflows/avx2-aosoa8-ab.yml`) it beats AoSoA-4 + FMA by
 //!   `8..26%` at `N >= 256` on full-width cores (EPYC 7763 / 9V74 / 9V45, Xeon 6975P / 8573C) but
 //!   loses `9..28%` on Zen 1 (128-bit FP datapaths). Both are `Level::Avx2`, and telling them apart
-//!   needs CPUID (`core::arch`), so AVX2 keeps AoSoA-4 + FMA. On AVX-512 hosts it lands within
-//!   `-13..+7%` of the dispatched SoA kernel: no clear win there either.
+//!   needs CPUID (`core::arch`), so AVX2 keeps AoSoA-4 + FMA by default.
 //!
 //! Forced inlining is `#[cfg_attr(not(debug_assertions), inline(always))]`: at `opt-level = 0`
 //! `inline(always)` flattens every stage into one frame without stack-slot reuse, which
