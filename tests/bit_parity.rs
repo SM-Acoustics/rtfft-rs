@@ -6,8 +6,8 @@
 //! Each case runs seeded inputs through a plan and hashes the exact output bits (and returned
 //! block exponents). The file deliberately uses only the legacy root names, which exist in
 //! `b888343` and as deprecated aliases afterwards, so the same harness compiles on both sides:
-//! - `tests/golden/bit_parity_b888343{,_compact}.txt` pin the portable cases (`Backend::scalar()` floats,
-//!   all fixed point) generated from `b888343`; this test fails on any differing bit.
+//! - `tests/golden/bit_parity_b888343{,_compact}.txt` pin the host-independent cases (fixed point and
+//!   `f32` on `Backend::scalar()`) generated from `b888343`; this test fails on any differing bit.
 //! - With `SM_PARITY_BACKEND=auto` it hashes the native SIMD backend instead, and
 //!   `SM_PARITY_OUT=<file>` writes the lines, so CI can diff base and head on one runner.
 
@@ -757,6 +757,15 @@ fn snapshot(backend: Backend, with_fixed: bool) -> Vec<String> {
     run.lines
 }
 
+/// Cases whose bits cannot depend on the build host: all fixed point, and `f32` on
+/// `Backend::scalar()`. `f64` uses the two-table twiddles `build.rs` computes with the host's
+/// libm `cos`/`sin` (glibc, macOS and Windows differ from Android in the last bit), and 2D plans
+/// always run the native backend; both are diffed base vs head on each runner by CI.
+fn host_independent(line: &str) -> bool {
+    let family = line.split(' ').next().unwrap_or("");
+    !(family.contains("_f64") || family.starts_with("fft2d_f") || family.starts_with("rfft2d_f"))
+}
+
 #[test]
 fn bit_parity_against_b888343() {
     let native = std::env::var("SM_PARITY_BACKEND").is_ok_and(|v| v == "auto");
@@ -772,6 +781,7 @@ fn bit_parity_against_b888343() {
         return; // native SIMD hashes are compared base vs head on the same runner by CI
     }
     let golden: Vec<&str> = GOLDEN.lines().filter(|l| !l.starts_with('#')).collect();
+    let lines: Vec<String> = lines.into_iter().filter(|l| host_independent(l)).collect();
     assert_eq!(
         golden.len(),
         lines.len(),

@@ -126,7 +126,7 @@ jobs:
           done
 
   bit-parity:
-    name: Bit parity vs b888343 (${{ matrix.os }}, native SIMD)
+    name: Bit parity vs b888343 (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -139,21 +139,26 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - name: Hash native-backend outputs of the base and this head on the same runner
+      - name: Hash scalar- and native-backend outputs of the base and this head on the same runner
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p target/sm-audit
+          out="$PWD/target/sm-audit"
           git worktree add ../rtfft-base "$BASE_REV"
           # The harness uses only legacy names that exist on both sides.
           cp tests/bit_parity.rs ../rtfft-base/tests/
           cp tests/golden/bit_parity_b888343*.txt ../rtfft-base/tests/golden/
-          export SM_PARITY_BACKEND=auto
-          SM_PARITY_OUT="$PWD/target/sm-audit/parity_head.txt" cargo test --release --all-features --test bit_parity
-          (cd ../rtfft-base && SM_PARITY_OUT="$OLDPWD/target/sm-audit/parity_base.txt" cargo test --release --all-features --test bit_parity)
-          test -s target/sm-audit/parity_base.txt && test -s target/sm-audit/parity_head.txt
-          diff -u target/sm-audit/parity_base.txt target/sm-audit/parity_head.txt
-          echo "bit-identical: $(wc -l < target/sm-audit/parity_head.txt) native cases"
+          for backend in scalar auto; do
+            for side in head base; do
+              dir=.; [ "$side" = base ] && dir=../rtfft-base
+              (cd "$dir" && SM_PARITY_BACKEND=$backend SM_PARITY_OUT="$out/parity_${side}_${backend}.txt" \
+                cargo test --release --all-features --test bit_parity)
+            done
+            test -s "$out/parity_base_${backend}.txt" && test -s "$out/parity_head_${backend}.txt"
+            diff -u "$out/parity_base_${backend}.txt" "$out/parity_head_${backend}.txt"
+            echo "bit-identical ($backend): $(wc -l < "$out/parity_head_${backend}.txt") cases"
+          done
       - name: Upload parity hashes
         if: always()
         uses: actions/upload-artifact@v4
