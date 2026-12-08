@@ -105,7 +105,7 @@ pub(super) fn q15_pencil_shift(in_re: &[i32], in_im: &[i32], exp: i32) -> Option
 
 /// Rounds one BFP-32 value with right shift `sh` to symmetric Q1.15 `[-i16::MAX, +i16::MAX]`.
 #[cfg(feature = "q15")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn pack_one_q15(v: i32, sh: u32) -> i16 {
     rshift_i32(v, sh).clamp(-i16::MAX as i32, i16::MAX as i32) as i16
 }

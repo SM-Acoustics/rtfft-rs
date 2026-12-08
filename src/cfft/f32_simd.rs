@@ -7,7 +7,7 @@ use crate::engines::aosoa::{cfft_aosoa_f32, cfft_aosoa_f32_in_place};
 use crate::tables::FRAC_1_SQRT_2_F32;
 use fearless_simd::{Simd, SimdBase};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn cfft_2_f32(r0: f32, i0: f32, r1: f32, i1: f32, scale: f32) -> (f32, f32, f32, f32) {
     (
         (r0 + r1) * scale,
@@ -17,7 +17,7 @@ fn cfft_2_f32(r0: f32, i0: f32, r1: f32, i1: f32, scale: f32) -> (f32, f32, f32,
     )
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn cfft_4_f32<const INV: bool>(xr: [f32; 4], xi: [f32; 4], scale: f32) -> ([f32; 4], [f32; 4]) {
     let (x0r, x0i) = (xr[0] * scale, xi[0] * scale);
     let (x1r, x1i) = (xr[1] * scale, xi[1] * scale);
@@ -40,7 +40,7 @@ fn cfft_4_f32<const INV: bool>(xr: [f32; 4], xi: [f32; 4], scale: f32) -> ([f32;
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn cfft_8_f32<const INV: bool>(in_re: &[f32], in_im: &[f32], scale: f32) -> ([f32; 8], [f32; 8]) {
     let (er, ei) = cfft_4_f32::<INV>(
         [in_re[0], in_re[2], in_re[4], in_re[6]],
@@ -96,7 +96,7 @@ fn cfft_8_f32<const INV: bool>(in_re: &[f32], in_im: &[f32], scale: f32) -> ([f3
     )
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 const fn use_w8_cfft<S: Simd>(n: usize) -> bool {
     cfg!(any(target_arch = "x86", target_arch = "x86_64")) && S::f32s::LEN >= 16 && n >= 64
 }

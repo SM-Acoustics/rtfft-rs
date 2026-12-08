@@ -9,7 +9,7 @@ use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
 /// Contiguous first-quadrant `(cos, sin)` slices of length `stage_s` for `W_{4*stage_s}^k`
 /// (`k = 0..stage_s`, `stage_s` a power of two in `4..=4096`).
 #[cfg(not(feature = "compact-fft-rom"))]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn tw_w1_slices(stage_s: usize) -> (&'static [f32], &'static [f32]) {
     let off = stage_s - 4;
     (
@@ -21,7 +21,7 @@ pub(crate) fn tw_w1_slices(stage_s: usize) -> (&'static [f32], &'static [f32]) {
 /// Contiguous packed AoSoA-4 Radix-4 twiddle packets `[c1(4), s1(4), c2(4), s2(4), c3(4), s3(4)]`
 /// for stage `stage_s` (`stage_s` a power of two in `8..=2048`, length `stage_s / 4` packets).
 #[cfg(not(feature = "compact-fft-rom"))]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn tw_r4_pkts(stage_s: usize) -> &'static [[f32; 24]] {
     let off = (stage_s - 8) / 4;
     let len = stage_s / 4;
@@ -29,7 +29,7 @@ pub(crate) fn tw_r4_pkts(stage_s: usize) -> &'static [[f32; 24]] {
 }
 
 /// Scalar first-quadrant `(cos, sin)` lookup for `W_{4*stage_s}^k` (`k < stage_s`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn twiddle_w1_scalar(stage_s: usize, k: usize) -> (f32, f32) {
     #[cfg(not(feature = "compact-fft-rom"))]
     {
@@ -47,7 +47,7 @@ pub(crate) fn twiddle_w1_scalar(stage_s: usize, k: usize) -> (f32, f32) {
 /// Loads `S::f32s::LEN` consecutive first-quadrant `(cos, sin)` twiddles for `W_{4*stage_s}^k`
 /// starting at `k` (`k + S::f32s::LEN <= stage_s`).
 #[cfg(feature = "compact-fft-rom")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn load_w1_vec<S: Simd>(simd: S, stage_s: usize, k: usize) -> (S::f32s, S::f32s) {
     let lanes = S::f32s::LEN;
     let stride = TW_QUARTER / stage_s;
@@ -69,7 +69,7 @@ pub(crate) fn load_w1_vec<S: Simd>(simd: S, stage_s: usize, k: usize) -> (S::f32
 
 /// Loads 4 consecutive first-quadrant `(cos, sin)` twiddles for `W_{4*stage_s}^k`
 /// starting at `k` (`k + 4 <= stage_s`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn load_w1_f32x4<S: Simd>(simd: S, stage_s: usize, k: usize) -> (f32x4<S>, f32x4<S>) {
     #[cfg(not(feature = "compact-fft-rom"))]
     {
@@ -104,7 +104,7 @@ pub(crate) fn load_w1_f32x4<S: Simd>(simd: S, stage_s: usize, k: usize) -> (f32x
 
 /// Loads 8 consecutive first-quadrant `(cos, sin)` twiddles for `W_{4*stage_s}^k`
 /// starting at `k` (`k + 8 <= stage_s`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn load_w1_f32x8<S: Simd>(simd: S, stage_s: usize, k: usize) -> (f32x8<S>, f32x8<S>) {
     #[cfg(not(feature = "compact-fft-rom"))]
     {

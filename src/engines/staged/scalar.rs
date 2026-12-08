@@ -7,7 +7,7 @@ use super::bitrev::bitrev_in_place;
 use crate::tables::{FRAC_1_SQRT_2_F32, twiddle_w1_scalar};
 
 /// Fused scalar radix-4 pass covering stages `half = 1` and `half = 2` (multiplication-free).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn radix4_stage01_scalar(re: &mut [f32], im: &mut [f32], m: usize, inverse: bool) {
     if !inverse {
         for (rc, ic) in re[..m]
@@ -67,7 +67,7 @@ pub(super) fn radix4_stage01_scalar(re: &mut [f32], im: &mut [f32], m: usize, in
 }
 
 /// Scalar butterfly stage for any `half >= 4`, keeping `base` as the outer loop for L1d locality.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stage_scalar(re: &mut [f32], im: &mut [f32], m: usize, half: usize, inverse: bool) {
     let step = half * 2;
     let q_half = half / 2;
@@ -168,7 +168,7 @@ pub(super) fn stage_scalar(re: &mut [f32], im: &mut [f32], m: usize, half: usize
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r2c_untangle_in_place_scalar(spec_re: &mut [f32], spec_im: &mut [f32], m: usize) {
     let z0_re = spec_re[0];
     let z0_im = spec_im[0];
@@ -201,7 +201,7 @@ pub(super) fn r2c_untangle_in_place_scalar(spec_re: &mut [f32], spec_im: &mut [f
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn c2r_preprocess_in_place_bitrev_scalar(
     spec_re: &mut [f32],
     spec_im: &mut [f32],

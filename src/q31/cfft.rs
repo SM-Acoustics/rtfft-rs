@@ -25,7 +25,7 @@ struct SplitWords<'a> {
 }
 
 impl Words32 for SplitWords<'_> {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn ld(&self, i: usize) -> i32 {
         let n = self.re.len();
         if i < n {
@@ -35,7 +35,7 @@ impl Words32 for SplitWords<'_> {
         }
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn st(&mut self, i: usize, v: i32) {
         let n = self.re.len();
         if i < n {
@@ -250,7 +250,7 @@ pub(crate) fn cfft_q31_unnormalized_in_place(
     (exp, out_peak == 0)
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn check_len(actual: usize, expected: usize) -> Result<(), FftError> {
     if actual != expected {
         return Err(FftError::BufferLenMismatch { expected, actual });
@@ -258,7 +258,7 @@ fn check_len(actual: usize, expected: usize) -> Result<(), FftError> {
     Ok(())
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn slice_peak(re: &[i32], im: &[i32]) -> u32 {
     let mut peak = 0u32;
     for (&r, &i) in re.iter().zip(im.iter()) {

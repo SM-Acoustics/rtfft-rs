@@ -84,7 +84,7 @@ pub const fn bluestein_fixed_plan_len(n: usize) -> Option<usize> {
 /// Exact integer quadratic phase numerator `(k * k) % (2 * n)` in `u128`, eliminating all
 /// floating-point precision loss for large `k^2` before multiplying by `pi / N`.
 #[cfg(any(feature = "f32", feature = "f64", feature = "q31", feature = "q15"))]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn chirp_phase_num(k: usize, n: usize) -> u64 {
     let k128 = k as u128;
     let two_n = (2 * n) as u128;

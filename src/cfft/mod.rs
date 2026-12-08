@@ -28,7 +28,7 @@ pub(crate) const DIRECT_POW2_MAX: usize = 16_384;
 pub const MAX_POW2_CFFT_LEN: usize = crate::two_table::TWO_TABLE_MAX_N;
 
 /// Computes the Bailey Four-Step factorization `(n1, n2)` (`n1 * n2 == n`, `n1 <= n2`) for `n > DIRECT_POW2_MAX`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) const fn four_step_factors(n: usize) -> (usize, usize) {
     let k = n.trailing_zeros();
     let k1 = k / 2;
@@ -38,7 +38,7 @@ pub(crate) const fn four_step_factors(n: usize) -> (usize, usize) {
 }
 
 /// Required scratch length (in scalar elements) for a power-of-two CFFT of length `n`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) const fn pow2_cfft_scratch_len(n: usize) -> usize {
     if n <= DIRECT_POW2_MAX {
         2 * n

@@ -18,8 +18,9 @@
 //!   time-distributed staged `forward_step` / `inverse_step`), `CfftF32Plan` (`N = 2 ..= 2^20`
 //!   via Bailey Four-Step), `MixedCfftF32Plan` / `MixedRfftF32Plan`, `BluesteinF32Plan`, and
 //!   2D/3D (`Fft2dF32Plan`, `Rfft2dF32Plan`, `Fft3dF32Plan`, `Rfft3dF32Plan`).
-//! - `f64`: `CfftF64Plan` / `RtFftF64Plan` (`N = 2 ..= 2^20`, `16,400 B` two-table ROM,
-//!   `AoSoA<W>` SIMD), `MixedCfftF64Plan` / `MixedRfftF64Plan`, `BluesteinF64Plan`, and 2D/3D.
+//! - `f64`: `CfftF64Plan` / `RtFftF64Plan` (`N = 2 ..= 2^20`, `16,400 B` two-table ROM plus
+//!   `393,024 B` per-stage Radix-4 rows without `compact-fft-rom`, `AoSoA<W>` SIMD),
+//!   `MixedCfftF64Plan` / `MixedRfftF64Plan`, `BluesteinF64Plan`, and 2D/3D.
 //! - FPU-free `q31` (`2,052 B` ROM) and `q15` (`1,026 B` ROM): power-of-two RFFT/CFFT
 //!   (`N = 64 ..= 2048` / `4 ..= 2048`), 5-smooth mixed-radix, Bluestein arbitrary-N, and
 //!   per-pencil BFP 2D/3D transforms. With `--no-default-features --features q31` (or `q15`),
@@ -130,17 +131,44 @@ pub use q31::{Q31CfftPlan, Q31FftPlan, Q31StepState};
 #[cfg(feature = "f32")]
 pub use rt_fft::{RtFft, RtFftPlan};
 
-/// Hidden benchmark hooks for `crates/rtfft-bench` (`AoSoA-8` vs `AoSoA-4` A/B only).
+/// Hidden benchmark hooks for `crates/rtfft-bench` (AoSoA-4 / AoSoA-8 / wide SoA A/B only).
 #[doc(hidden)]
 #[cfg(all(feature = "__internal_bench", feature = "f32"))]
 pub mod __internal_bench {
     use crate::engines::aosoa::{
         rfft_forward_aosoa4, rfft_forward_aosoa8, rfft_inverse_aosoa4, rfft_inverse_aosoa8,
     };
+    use crate::engines::soa_wide::{rfft_forward_soa_wide, rfft_inverse_soa_wide};
     use fearless_simd::Simd;
 
+    /// Benchmarks the wide SoA forward kernel (AVX-512 `N < 4096`) under an active SIMD context.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub fn soa_wide_forward<S: Simd>(
+        simd: S,
+        time_in: &[f32],
+        spec_re: &mut [f32],
+        spec_im: &mut [f32],
+        scratch: &mut [f32],
+        m: usize,
+    ) {
+        rfft_forward_soa_wide(simd, time_in, spec_re, spec_im, scratch, m);
+    }
+
+    /// Benchmarks the wide SoA inverse kernel under an active SIMD context.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub fn soa_wide_inverse<S: Simd>(
+        simd: S,
+        spec_re: &[f32],
+        spec_im: &[f32],
+        time_out: &mut [f32],
+        scratch: &mut [f32],
+        m: usize,
+    ) {
+        rfft_inverse_soa_wide(simd, spec_re, spec_im, time_out, scratch, m);
+    }
+
     /// Benchmarks internal AoSoA-4 forward kernel directly under an active SIMD context.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn aosoa4_forward<S: Simd>(
         simd: S,
         time_in: &[f32],
@@ -153,7 +181,7 @@ pub mod __internal_bench {
     }
 
     /// Benchmarks internal AoSoA-4 inverse kernel directly under an active SIMD context.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn aosoa4_inverse<S: Simd>(
         simd: S,
         spec_re: &[f32],
@@ -166,7 +194,7 @@ pub mod __internal_bench {
     }
 
     /// Benchmarks internal AoSoA-8 forward kernel directly under an active SIMD context.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn aosoa8_forward<S: Simd>(
         simd: S,
         time_in: &[f32],
@@ -179,7 +207,7 @@ pub mod __internal_bench {
     }
 
     /// Benchmarks internal AoSoA-8 inverse kernel directly under an active SIMD context.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub fn aosoa8_inverse<S: Simd>(
         simd: S,
         spec_re: &[f32],

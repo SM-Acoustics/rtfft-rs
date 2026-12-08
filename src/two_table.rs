@@ -41,7 +41,7 @@ const _: () = assert!(TWO_TABLE_F64_ROM_BYTES == 16_400);
 
 /// Evaluates `(cos(2*pi*k/n), sin(2*pi*k/n))` in `f32` for any power-of-two `2 <= n <= 2^20`.
 #[cfg(feature = "f32")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn twiddle_pow2_f32(n: usize, k: usize) -> (f32, f32) {
     let idx = k & (n - 1);
     if idx == 0 {
@@ -70,7 +70,7 @@ pub(crate) fn twiddle_pow2_f32(n: usize, k: usize) -> (f32, f32) {
 
 /// Evaluates `(cos(2*pi*k/n), sin(2*pi*k/n))` in `f64` for any power-of-two `2 <= n <= 2^20`.
 #[cfg(feature = "f64")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn twiddle_pow2_f64(n: usize, k: usize) -> (f64, f64) {
     let idx = k & (n - 1);
     if idx == 0 {

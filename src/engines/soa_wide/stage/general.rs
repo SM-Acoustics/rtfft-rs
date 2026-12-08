@@ -15,7 +15,7 @@ use fearless_simd::{Simd, prelude::*};
 /// Loads twiddles and computes `W^3` once per 4-block tile (`4..16 KiB` working set, resident
 /// in L1d on ARMv8/Cortex-A76/A78 and x86 Zen/Core) using fixed-size `as_chunks` arrays for
 /// bounds-check elision and minimal GPR pressure.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stockham_r4_tiled4_const_simd<S: Simd, const S_LEN: usize, const INVERSE: bool>(
     simd: S,
     src_re: &[f32],
@@ -136,7 +136,7 @@ pub(super) fn stockham_r4_tiled4_const_simd<S: Simd, const S_LEN: usize, const I
 /// Processes one half (`0..h` or `h..s`) of a Stockham Radix-4 block at native SIMD width
 /// using `chunks_exact` / `chunks_exact_mut` for bounds-check elision.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stockham_r4_half_native<S: Simd, const SECOND_HALF: bool, const INVERSE: bool>(
     simd: S,
     r0: &[f32],

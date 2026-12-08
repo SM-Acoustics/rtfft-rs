@@ -28,7 +28,7 @@ impl BluesteinFloat for f64 {
 }
 
 /// Scalar pre-chirp `a[..n] = conj_if_inv(x[..n]) * w[..n]` plus zero-padding of `a[n..]`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn pre_chirp_scalar<F: BluesteinFloat, const INV: bool>(
     re: &[F],
     im: &[F],
@@ -58,7 +58,7 @@ pub(crate) fn pre_chirp_scalar<F: BluesteinFloat, const INV: bool>(
 }
 
 /// Scalar complex spectral product `a *= b`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn spectral_mul_scalar<F: BluesteinFloat>(
     a_re: &mut [F],
     a_im: &mut [F],
@@ -78,7 +78,7 @@ pub(crate) fn spectral_mul_scalar<F: BluesteinFloat>(
 
 /// Scalar post-chirp `x = scale * conj_if_inv(a[..n] * w[..n])`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn post_chirp_scalar<F: BluesteinFloat, const INV: bool>(
     a_re: &[F],
     a_im: &[F],
@@ -109,7 +109,7 @@ pub(crate) fn post_chirp_scalar<F: BluesteinFloat, const INV: bool>(
 }
 
 /// Vectorized pre-chirp `a[..n] = conj_if_inv(x[..n]) * w[..n]` + zero-padding `a[n..]`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn pre_chirp_v<
     S: Simd,
     V: SimdFloat<S, Element = F>,
@@ -158,7 +158,7 @@ pub(crate) fn pre_chirp_v<
 }
 
 /// Vectorized complex spectral product `a *= b`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn spectral_mul_v<
     S: Simd,
     V: SimdFloat<S, Element = F>,
@@ -193,7 +193,7 @@ pub(crate) fn spectral_mul_v<
 
 /// Vectorized post-chirp `x = scale * conj_if_inv(a[..n] * w[..n])`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn post_chirp_v<
     S: Simd,
     V: SimdFloat<S, Element = F>,
@@ -247,7 +247,7 @@ pub(crate) trait BluesteinCfft<S: Simd, F: BluesteinFloat> {
 
 /// Complete single-dispatch Bluestein execution body shared by `f32` and `f64`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn bluestein_simd_exec<
     S: Simd,
     V: SimdFloat<S, Element = F>,

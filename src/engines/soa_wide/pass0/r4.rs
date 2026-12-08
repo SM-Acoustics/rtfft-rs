@@ -6,7 +6,7 @@
 use fearless_simd::{Simd, f32x4, prelude::*};
 
 /// Pass 0 forward Stockham Radix-4 SIMD reading directly from interleaved `time_in[..2*m]`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stockham_r4_pass0_time_simd<S: Simd>(
     simd: S,
     time_in: &[f32],
@@ -53,7 +53,7 @@ pub(crate) fn stockham_r4_pass0_time_simd<S: Simd>(
 }
 
 /// Pass 0 inverse Stockham Radix-4 SIMD reading from split-complex `(src_re, src_im)`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stockham_r4_pass0_split_inv_simd<S: Simd>(
     simd: S,
     src_re: &[f32],

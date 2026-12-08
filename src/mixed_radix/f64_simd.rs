@@ -12,19 +12,19 @@ use super::simd_bands::prep_bands;
 use crate::mixed_radix::{FactorPlan, FloatFactorPlan};
 use fearless_simd::{Simd, prelude::*};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn ld_pair<S: Simd, const W: usize>(simd: S, r: &[f64], i: &[f64]) -> (S::f64s, S::f64s) {
     (S::f64s::from_slice(simd, r), S::f64s::from_slice(simd, i))
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn st_pair<S: Simd, const W: usize>(vr: S::f64s, vi: S::f64s, dr: &mut [f64], di: &mut [f64]) {
     vr.store_slice(dr);
     vi.store_slice(di);
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_r2_simd_f64<S: Simd, const W: usize, const INV: bool>(
     simd: S,
     src_re: &[f64],
@@ -56,7 +56,7 @@ fn stage_r2_simd_f64<S: Simd, const W: usize, const INV: bool>(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_r3_simd_f64<S: Simd, const W: usize, const INV: bool, const CONJ_TBL: bool>(
     simd: S,
     src_re: &[f64],
@@ -98,7 +98,7 @@ fn stage_r3_simd_f64<S: Simd, const W: usize, const INV: bool, const CONJ_TBL: b
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_r4_simd_f64<S: Simd, const W: usize, const INV: bool>(
     simd: S,
     src_re: &[f64],
@@ -152,7 +152,7 @@ fn stage_r4_simd_f64<S: Simd, const W: usize, const INV: bool>(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_r5_simd_f64<S: Simd, const W: usize, const INV: bool, const CONJ_TBL: bool>(
     simd: S,
     src_re: &[f64],
@@ -205,7 +205,7 @@ fn stage_r5_simd_f64<S: Simd, const W: usize, const INV: bool, const CONJ_TBL: b
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn run_stage_slice_f64<S: Simd, const W: usize, const INV: bool>(
     simd: S,
     n: usize,
@@ -285,7 +285,7 @@ fn run_stage_slice_f64<S: Simd, const W: usize, const INV: bool>(
 
 /// Pure-odd `3^b * 5^c` SIMD Stockham DIT in-place (`f64`) with optional `tw_buf`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn mixed_odd_table_f64_simd_in_place<S: Simd>(
     simd: S,
     plan: &FloatFactorPlan,

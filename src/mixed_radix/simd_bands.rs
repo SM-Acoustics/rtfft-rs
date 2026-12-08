@@ -5,7 +5,7 @@
 //! `prep_bands` splits `src` into `R` bands of `m * l` and `for_each_group` walks `W`-wide
 //! windows of every band and of the matching `R` output rows.
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn split_bands<T, const R: usize>(mut s: &[T], stride: usize) -> Option<[&[T]; R]> {
     let mut out = [&[][..]; R];
     for slot in &mut out {
@@ -16,7 +16,7 @@ fn split_bands<T, const R: usize>(mut s: &[T], stride: usize) -> Option<[&[T]; R
     Some(out)
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn split_win_mut<T, const R: usize, const W: usize>(
     mut s: &mut [T],
     l: usize,
@@ -44,7 +44,7 @@ pub(super) struct Bands<'a, 'b, T, const R: usize> {
     di: &'b mut [T],
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn take_win<'a, T, const W: usize>(s: &mut &'a [T], l: usize, p_off: usize) -> Option<&'a [T]> {
     let (head, tail) = s.split_at_checked(l)?;
     *s = tail;
@@ -55,7 +55,7 @@ fn take_win<'a, T, const W: usize>(s: &mut &'a [T], l: usize, p_off: usize) -> O
 }
 
 impl<T, const R: usize> Bands<'_, '_, T, R> {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn for_each_group<const W: usize>(
         &mut self,
         l: usize,
@@ -92,7 +92,7 @@ impl<T, const R: usize> Bands<'_, '_, T, R> {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn prep_bands<'a, 'b, T, const R: usize>(
     src_re: &'a [T],
     src_im: &'a [T],

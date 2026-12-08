@@ -9,7 +9,7 @@
 /// Strided indices cannot be proven in bounds by LLVM, so plain indexing leaves a
 /// `panic_bounds_check` edge in every hot loop (SM-ENG-006 asm audit). `get`/`get_mut` keep
 /// the same access pattern without one; the plan guarantees `len >= R*m*l` (checked in debug).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stockham_column<T: Copy + Default, const R: usize>(
     src: (&[T], &[T]),
     dst: (&mut [T], &mut [T]),

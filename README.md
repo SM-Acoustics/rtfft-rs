@@ -17,7 +17,7 @@ Originally extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Aco
   - **`Backend::auto_tuned()` (`std` + `f32`)**: Single cached `OnceLock` `N = 1024` micro-probe on AVX2 hosts that automatically selects AoSoA-8 on full-width 256-bit cores (EPYC Zen 3/4/5, Xeon) while keeping AoSoA-4 + FMA on split-128-bit Zen 1 — without `unsafe` CPUID.
   - **`CfftF32Plan` (`N = 2 ..= 1,048,576`)**: Split-complex `SoA` power-of-two CFFT scaling to `2^20` via Bailey Four-Step with L1d-tiled in-register `4×4`/`8×8` SIMD transposes and `8,200 B` two-table $\Theta(\sqrt{N})$ twiddle synthesis.
 - **High-Precision `f64` SIMD Engine (`f64`)**:
-  - **`CfftF64Plan` & `RtFftF64Plan` (`N = 2 ..= 1,048,576`)**: `AoSoA<W>` (`f64x2`/`f64x4`/`f64x8`) with fused `pass0 -> AoSoA<W>` and zero-copy ping-pong parity, `16,400 B` two-table ROM, verified to **`SNR > 290 dB`** (pow2/mixed-radix/2D/3D) and **`SNR > 275 dB`** (Bluestein) against 50-digit `mpmath` golden vectors (`Parseval < 1e-13`).
+  - **`CfftF64Plan` & `RtFftF64Plan` (`N = 2 ..= 1,048,576`)**: `AoSoA<W>` (`f64x2`/`f64x4`/`f64x8`) with fused `pass0 -> AoSoA<W>` and zero-copy ping-pong parity, `16,400 B` two-table ROM plus `393,024 B` correctly rounded per-stage Radix-4 rows (`N <= 16384`, off under `compact-fft-rom`), verified to **`SNR > 290 dB`** (pow2/mixed-radix/2D/3D) and **`SNR > 275 dB`** (Bluestein) against 50-digit `mpmath` golden vectors (`Parseval < 1e-13`).
 - **5-Smooth Mixed-Radix (`2^a 3^b 5^c`) & Bluestein Arbitrary/Prime-Length FFTs**:
   - **`MixedCfft*Plan` / `MixedRfft*Plan`**: Vertical SIMD (`I_W ⊗ DFT_r`, `0` vector `fneg` on NEON) and Winograd Radix-3/5 codelets across `f32`, `f64`, `Q1.31`, and `Q1.15` (supporting both even and odd real transform lengths).
   - **`Bluestein*Plan` & `OwnedBluestein*` (`alloc`)**: Exact `u128` `(k * k) % (2 * N)` chirp phase reduction, Gauss 3-mul spectral product in `i64` for fixed-point, and direct dispatch to the `2,052 B` Q1.31 Radix-4 ROM engine for `L <= 2048` (`4.35×–7.11×` speedup over CORDIC).
@@ -185,7 +185,7 @@ Full min/median tables (including `zldsp-fft`, Q1.31 Radix-4 BFP-32 benchmarks, 
 | Feature | Default | Description |
 |---|---:|---|
 | `f32` | **Yes** | Enables `f32` SIMD/scalar engines (`RtFft`, `RtFftPlan`, `CfftF32Plan`, `Mixed*F32Plan`, `BluesteinF32Plan`, `Fft2d/3dF32Plan`, `Rfft2d/3dF32Plan`) via `fearless_simd`. |
-| `f64` | No | Enables IEEE 754 `f64` SIMD (`AoSoA<W>` over `f64x2`/`f64x4`/`f64x8`) and scalar engines (`CfftF64Plan`, `RtFftF64Plan`, `Mixed*F64Plan`, `BluesteinF64Plan`, `Fft2d/3dF64Plan`, `Rfft2d/3dF64Plan`, `16,400 B` two-table ROM). |
+| `f64` | No | Enables IEEE 754 `f64` SIMD (`AoSoA<W>` over `f64x2`/`f64x4`/`f64x8`) and scalar engines (`CfftF64Plan`, `RtFftF64Plan`, `Mixed*F64Plan`, `BluesteinF64Plan`, `Fft2d/3dF64Plan`, `Rfft2d/3dF64Plan`, `16,400 B` two-table ROM + `393,024 B` per-stage rows unless `compact-fft-rom`). |
 | `avx2-wide` | No | Compile-time opt-in to AoSoA-8 (`f32x8`) on AVX2 hosts for `N >= 256` (faster by `8..26%` on full-width 256-bit Zen 3+/Xeon; implies `f32`). |
 | `std` | No | Enables runtime CPU detection in `Backend::auto()` and cached `OnceLock` AoSoA-4/8 micro-probe in `Backend::auto_tuned()` via `fearless_simd?/std` (does not pull `f32` or `fearless_simd` into `q31`/`q15` builds). |
 | `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave `f32` twiddle table instead of the default `163,616 B` ROM (implies `f32`). |

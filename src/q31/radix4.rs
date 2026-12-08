@@ -23,7 +23,7 @@ use super::tables::{MAX_Q31_FFT_SIZE, Q31_TW_QUARTER, TWIDDLE_COS_Q31_2048};
 
 /// Full-circle Q1.31 `(cos, sin)` lookup of `2*pi*idx / 2048` for `0 <= idx < 2048` using only
 /// the 513-entry quarter-wave ROM `TWIDDLE_COS_Q31_2048` (`2,052 B`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn twiddle_i32_full(idx: usize) -> (i32, i32) {
     const Q: usize = Q31_TW_QUARTER;
     const Q2: usize = 2 * Q;
@@ -46,7 +46,7 @@ pub(crate) fn twiddle_i32_full(idx: usize) -> (i32, i32) {
 /// Core 4-point butterfly combine (`X0, X1, X2, X3` -> `Y0, Y1, Y2, Y3`) writing in place and
 /// updating the running maximum output magnitude `max_abs`.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn store_r4_butterfly<B: Words32 + ?Sized>(
     buf: &mut B,
     re0: usize,
@@ -97,7 +97,7 @@ fn store_r4_butterfly<B: Words32 + ?Sized>(
 }
 
 /// Fused Q1.31 complex multiply + BFP shift `RNE((w * b - v * c) / 2^(31 + s))`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn rot_q31_fused(wr: i32, wi: i32, br: i32, bi: i32, sh: u32) -> (i32, i32) {
     let re = round_shift_even_i64(wr as i64 * br as i64 - wi as i64 * bi as i64, sh) as i32;
     let im = round_shift_even_i64(wr as i64 * bi as i64 + wi as i64 * br as i64, sh) as i32;

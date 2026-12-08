@@ -6,7 +6,7 @@
 use crate::tables::{FRAC_1_SQRT_2_F32, twiddle_w1_scalar};
 
 /// Scalar 4-point butterfly in-place with twiddles `[c1, s1, c2, s2, c3, s3]`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r4_butterfly_inplace<const INV: bool>(
     b0: &mut [f32; 2],
     b1: &mut [f32; 2],
@@ -66,7 +66,7 @@ pub(super) fn r4_butterfly_inplace<const INV: bool>(
 /// c3(4), s3(4)]` packet. Pure scalar array arithmetic with contiguous 4-element lanes so LLVM can
 /// auto-vectorize on SIMD-capable CPUs while remaining 100% safe `no_std` scalar Rust.
 #[cfg(not(feature = "compact-fft-rom"))]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r4_butterfly_pkt4<const INV: bool>(
     c0: &mut [[f32; 2]; 4],
     c1: &mut [[f32; 2]; 4],
@@ -148,7 +148,7 @@ pub(super) fn r4_butterfly_pkt4<const INV: bool>(
 }
 
 /// Core 4-point DFT (`W = 1`, 0 multiplications).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn dft4<const INV: bool>(
     x0: [f32; 2],
     x1: [f32; 2],
@@ -177,7 +177,7 @@ pub(super) fn dft4<const INV: bool>(
 }
 
 /// Core 8-point DFT (2 multiplies by `FRAC_1_SQRT_2_F32` per complex half).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn dft8<const INV: bool>(x: [[f32; 2]; 8]) -> [[f32; 2]; 8] {
     let c = FRAC_1_SQRT_2_F32;
     let e = dft4::<INV>(x[0], x[2], x[4], x[6]);
@@ -216,7 +216,7 @@ pub(super) fn dft8<const INV: bool>(x: [[f32; 2]; 8]) -> [[f32; 2]; 8] {
 }
 
 /// Twiddle lookup for Radix-4 stage `q = 4` (`k = 0..4`), `0 B` extra ROM.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r4_tw_q4(k: usize) -> [f32; 6] {
     let (c1, s1) = twiddle_w1_scalar(4, k);
     let (c2, s2) = match k {

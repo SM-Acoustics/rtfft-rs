@@ -140,7 +140,7 @@ pub(crate) fn twiddle_f64_dir(num: u64, den: u64, inv: bool) -> (f64, f64) {
 }
 
 /// Exact complex multiply `(ar + j*ai) * (br + j*bi)` in `f64`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn cmul_f64(ar: f64, ai: f64, br: f64, bi: f64) -> (f64, f64) {
     (ar * br - ai * bi, ar * bi + ai * br)
 }

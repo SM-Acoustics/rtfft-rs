@@ -9,13 +9,13 @@ use fearless_simd::{Simd, f64x2, f64x4, f64x8, prelude::*};
 const TILE_F64: usize = 16;
 
 /// In-register `2 x 2` transpose via 2 `zip_low`/`zip_high` ops (Franchetti & Püschel, CC 2008).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn transpose_2x2_f64<S: Simd>(r: [f64x2<S>; 2]) -> [f64x2<S>; 2] {
     [r[0].zip_low(r[1]), r[0].zip_high(r[1])]
 }
 
 /// In-register `4 x 4` transpose via 8 `zip_low`/`zip_high` ops (Franchetti & Püschel, CC 2008).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn transpose_4x4_f64<S: Simd>(r: [f64x4<S>; 4]) -> [f64x4<S>; 4] {
     let u0 = r[0].zip_low(r[2]);
     let u1 = r[0].zip_high(r[2]);
@@ -30,7 +30,7 @@ pub(crate) fn transpose_4x4_f64<S: Simd>(r: [f64x4<S>; 4]) -> [f64x4<S>; 4] {
 }
 
 /// In-register `8 x 8` transpose via 24 `zip_low`/`zip_high` ops (Franchetti & Püschel, CC 2008).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn transpose_8x8_f64<S: Simd>(r: [f64x8<S>; 8]) -> [f64x8<S>; 8] {
     let a0 = r[0].zip_low(r[4]);
     let a1 = r[0].zip_high(r[4]);
@@ -82,7 +82,7 @@ pub(crate) fn transpose_tiled_f64_scalar(src: &[f64], dst: &mut [f64], rows: usi
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn transpose_4x4_strips_f64<S: Simd>(
     simd: S,
     src: &[f64],
@@ -126,7 +126,7 @@ fn transpose_4x4_strips_f64<S: Simd>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn transpose_2x2_strips_f64<S: Simd>(
     simd: S,
     src: &[f64],
@@ -166,7 +166,7 @@ fn transpose_2x2_strips_f64<S: Simd>(
 
 /// SIMD L1d-tiled transpose of an `rows x cols` matrix into `cols x rows` using `8x8` / `4x4` /
 /// `2x2` in-register micro-transposes so at most one remainder row hits scalar code.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn transpose_tiled_f64<S: Simd>(
     simd: S,
     src: &[f64],

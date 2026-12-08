@@ -1,12 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! AoSoA-4 + FMA vs AoSoA-8 AVX2 A/B benchmark (`.github/workflows/avx2-aosoa8-ab.yml`).
+//! AoSoA-8 A/B benchmark (`.github/workflows/avx2-aosoa8-ab.yml`):
+//! - AVX2 level: AoSoA-4 + FMA vs AoSoA-8.
+//! - AVX-512 level (when the host has it): wide SoA vs AoSoA-8, i.e. the kernels on either side of
+//!   `AVX512_AOSOA8_MIN_M`, plus `auto()` (which switches between them).
 
 #[cfg(target_arch = "x86_64")]
 use fearless_simd::{Level, Simd, dispatch};
 #[cfg(target_arch = "x86_64")]
-use rtfft::__internal_bench::{aosoa4_forward, aosoa4_inverse, aosoa8_forward, aosoa8_inverse};
+use rtfft::__internal_bench::{
+    aosoa4_forward, aosoa4_inverse, aosoa8_forward, aosoa8_inverse, soa_wide_forward,
+    soa_wide_inverse,
+};
 #[cfg(target_arch = "x86_64")]
 use rtfft::{Backend, FftSize, RtFftPlan};
 #[cfg(target_arch = "x86_64")]
@@ -47,46 +53,59 @@ fn main() {
             .unwrap_or_else(|| "unknown".to_string());
         let rounds = 21;
         let v = vec![(0.0f64, 0.0f64); rounds];
-        let mut t = vec![[v.clone(), v.clone(), v]; 9];
-        dispatch!(Level::Avx2(tok), simd => bench_rounds(simd, &mut t));
+        let mut t = vec![[v.clone(), v.clone(), v.clone()]; 9];
+        dispatch!(Level::Avx2(tok), simd => bench_rounds::<_, false>(simd, &mut t));
         let best = Backend::auto().name();
         println!("CPU: {cpu}; AoSoA-4/8 at Avx2 (forced), auto() = {best}; {rounds} rounds");
-        println!(
-            "     N | AoSoA-4 fwd/inv ns (min) | AoSoA-8 fwd/inv ns (min) | W8 vs W4 min | median per-round | auto() fwd+inv | W8 vs auto()"
-        );
-        for (i, row) in t.iter().enumerate() {
-            let min = |v: &[(f64, f64)]| {
-                v.iter().fold((f64::INFINITY, f64::INFINITY), |a, b| {
-                    (a.0.min(b.0), a.1.min(b.1))
-                })
-            };
-            let (a, b) = (min(&row[0]), min(&row[1]));
-            let mut d: Vec<f64> = row[0]
-                .iter()
-                .zip(&row[1])
-                .map(|(x, y)| ((y.0 + y.1) / (x.0 + x.1) - 1.0) * 100.0)
-                .collect();
-            d.sort_by(f64::total_cmp);
-            let c = min(&row[2]);
-            println!(
-                "{:>6} | {:>10.1} / {:>10.1} | {:>10.1} / {:>10.1} | {:>+11.1}% | {:>+15.1}% | {:>14.1} | {:>+12.1}%",
-                64usize << i,
-                a.0,
-                a.1,
-                b.0,
-                b.1,
-                ((b.0 + b.1) / (a.0 + a.1) - 1.0) * 100.0,
-                d[rounds / 2],
-                c.0 + c.1,
-                ((b.0 + b.1) / (c.0 + c.1) - 1.0) * 100.0
-            );
+        print_table("AoSoA-4", &t, rounds);
+        if let Some(tok) = Level::try_detect().and_then(|l| l.as_avx512()) {
+            let mut t = vec![[v.clone(), v.clone(), v]; 9];
+            dispatch!(Level::Avx512(tok), simd => bench_rounds::<_, true>(simd, &mut t));
+            println!("\nCPU: {cpu}; wide SoA vs AoSoA-8 at Avx512 (forced); {rounds} rounds");
+            print_table("SoA-16", &t, rounds);
         }
     }
 }
 
 #[cfg(target_arch = "x86_64")]
+fn print_table(base: &str, t: &[[Vec<(f64, f64)>; 3]], rounds: usize) {
+    println!(
+        "     N | {base} fwd/inv ns (min) | AoSoA-8 fwd/inv ns (min) | W8 vs base min | median per-round | auto() fwd+inv | W8 vs auto()"
+    );
+    for (i, row) in t.iter().enumerate() {
+        let min = |v: &[(f64, f64)]| {
+            v.iter().fold((f64::INFINITY, f64::INFINITY), |a, b| {
+                (a.0.min(b.0), a.1.min(b.1))
+            })
+        };
+        let (a, b) = (min(&row[0]), min(&row[1]));
+        let mut d: Vec<f64> = row[0]
+            .iter()
+            .zip(&row[1])
+            .map(|(x, y)| ((y.0 + y.1) / (x.0 + x.1) - 1.0) * 100.0)
+            .collect();
+        d.sort_by(f64::total_cmp);
+        let c = min(&row[2]);
+        println!(
+            "{:>6} | {:>10.1} / {:>10.1} | {:>10.1} / {:>10.1} | {:>+13.1}% | {:>+15.1}% | {:>14.1} | {:>+12.1}%",
+            64usize << i,
+            a.0,
+            a.1,
+            b.0,
+            b.1,
+            ((b.0 + b.1) / (a.0 + a.1) - 1.0) * 100.0,
+            d[rounds / 2],
+            c.0 + c.1,
+            ((b.0 + b.1) / (c.0 + c.1) - 1.0) * 100.0
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
-fn bench_rounds<S: Simd>(simd: S, t: &mut [[Vec<(f64, f64)>; 3]]) {
+/// Slot 0 is AoSoA-4 (`SOA_BASE = false`) or wide SoA (`SOA_BASE = true`), slot 1 AoSoA-8, slot 2
+/// `auto()`.
+fn bench_rounds<S: Simd, const SOA_BASE: bool>(simd: S, t: &mut [[Vec<(f64, f64)>; 3]]) {
     let auto = Backend::auto();
     macro_rules! median_ns {
         ($calls:expr, $body:expr) => {{
@@ -115,7 +134,17 @@ fn bench_rounds<S: Simd>(simd: S, t: &mut [[Vec<(f64, f64)>; 3]]) {
                 vec![0.0f32; n],
             );
             for k in [r % 3, (r + 1) % 3, (r + 2) % 3] {
-                cell[k][r] = if k == 0 {
+                cell[k][r] = if k == 0 && SOA_BASE {
+                    let f = median_ns!(calls, {
+                        soa_wide_forward(simd, &x, &mut sr, &mut si, &mut sc, m);
+                        std::hint::black_box(&sr);
+                    });
+                    let i = median_ns!(calls, {
+                        soa_wide_inverse(simd, &sr, &si, &mut y, &mut sc, m);
+                        std::hint::black_box(&y);
+                    });
+                    (f, i)
+                } else if k == 0 {
                     let f = median_ns!(calls, {
                         aosoa4_forward(simd, &x, &mut sr, &mut si, &mut sc, m);
                         std::hint::black_box(&sr);

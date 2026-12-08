@@ -253,7 +253,7 @@ impl BluesteinF64Plan {
 struct F64BluesteinCfft;
 
 impl<S: Simd> BluesteinCfft<S, f64> for F64BluesteinCfft {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
     fn exec_ip<const INV: bool>(
         simd: S,
         re: &mut [f64],

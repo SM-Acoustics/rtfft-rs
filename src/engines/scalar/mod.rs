@@ -14,7 +14,7 @@ use inplace::{rfft_forward_inplace_scalar, rfft_inverse_inplace_scalar};
 pub(crate) use stage::{stockham_r4_final_inv_interleave_scalar, stockham_r4_stage_scalar};
 
 /// Complete scalar forward real FFT (`time_in[..N]` -> split-complex `spec_re`, `spec_im`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_forward_scalar(
     size: FftSize,
     time_in: &[f32],
@@ -27,7 +27,7 @@ pub(crate) fn rfft_forward_scalar(
 
 /// Complete scalar normalized inverse real FFT (split-complex `spec_re`, `spec_im` ->
 /// `time_out[..N]`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn rfft_inverse_scalar(
     size: FftSize,
     spec_re: &[f32],

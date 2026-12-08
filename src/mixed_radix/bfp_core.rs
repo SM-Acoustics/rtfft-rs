@@ -83,14 +83,14 @@ fn ensure_headroom(re: &mut [i32], im: &mut [i32], or_abs: u32, limit_bits: u32)
 }
 
 /// Q1.31 complex multiply `(xr + j*xi) * (wr + j*wi)` returning `(i64, i64)` in Q1.31 scale.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn cmul_q31_to_i64(xr: i32, xi: i32, wr: i32, wi: i32) -> (i64, i64) {
     let re = (xr as i64) * (wr as i64) - (xi as i64) * (wi as i64);
     let im = (xr as i64) * (wi as i64) + (xi as i64) * (wr as i64);
     (round_shift_even_i64(re, 31), round_shift_even_i64(im, 31))
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn mul_q31_i64(x: i64, c_q31: i32) -> i64 {
     round_shift_even_i64(x * (c_q31 as i64), 31)
 }

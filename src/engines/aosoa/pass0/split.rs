@@ -9,17 +9,17 @@ use crate::engines::aosoa::vec::rows_mut;
 use crate::tables::FRAC_1_SQRT_2_F32;
 use fearless_simd::{Simd, f32x4, prelude::*};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn scale_v<S: Simd, const HAS_SCALE: bool>(v: f32x4<S>, sv: f32x4<S>) -> f32x4<S> {
     if HAS_SCALE { v * sv } else { v }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn ch4(x: &[f32]) -> &[[f32; 4]] {
     x.as_chunks::<4>().0
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn r4_bfly_4lane<S: Simd, const INV: bool>(
     r: [f32x4<S>; 4],
     i: [f32x4<S>; 4],
@@ -221,7 +221,7 @@ fn r8_bfly_4lane<S: Simd, const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn sl4(
     src: &[f32],
     q: usize,

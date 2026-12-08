@@ -5,7 +5,7 @@
 
 use fearless_simd::{Simd, prelude::*};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn pack_time_bitrev(time_in: &[f32], re: &mut [f32], im: &mut [f32], m: usize) {
     let bitrev_shift = usize::BITS - m.trailing_zeros();
     let mut k = 0;
@@ -17,7 +17,7 @@ pub(super) fn pack_time_bitrev(time_in: &[f32], re: &mut [f32], im: &mut [f32], 
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn bitrev_in_place(re: &mut [f32], im: &mut [f32], m: usize) {
     let bitrev_shift = usize::BITS - m.trailing_zeros();
     let mut i = 0;
@@ -33,7 +33,7 @@ pub(super) fn bitrev_in_place(re: &mut [f32], im: &mut [f32], m: usize) {
 
 /// Vectorized split-complex -> interleaved real output unpacking (`time_out[2k] = re[k]`,
 /// `time_out[2k+1] = im[k]`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn unpack_time_simd<S: Simd>(
     simd: S,
     re: &[f32],
@@ -56,7 +56,7 @@ pub(super) fn unpack_time_simd<S: Simd>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn unpack_time_scalar(re: &[f32], im: &[f32], time_out: &mut [f32], m: usize) {
     for ((&r, &i), dst) in re[..m]
         .iter()

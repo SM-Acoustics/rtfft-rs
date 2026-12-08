@@ -8,12 +8,12 @@ use crate::transpose::transpose_2x2_f64;
 use core::f64::consts::FRAC_1_SQRT_2;
 use fearless_simd::{Simd, f64x2, prelude::*};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn scale_f64x2<S: Simd, const INV: bool>(v: f64x2<S>, sv: f64x2<S>) -> f64x2<S> {
     if INV { v * sv } else { v }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn r4_cols<S: Simd, const INV: bool>(
     x: [f64x2<S>; 4],
     y: [f64x2<S>; 4],
@@ -35,7 +35,7 @@ fn r4_cols<S: Simd, const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn small_r2_fuse<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f64],
@@ -73,7 +73,7 @@ fn small_r2_fuse<S: Simd, const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn small_r4_fuse<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f64],
@@ -143,7 +143,7 @@ fn small_r4_fuse<S: Simd, const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn small_r8_fuse<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f64],
@@ -327,7 +327,7 @@ fn small_r8_fuse<S: Simd, const INV: bool>(
 
 /// Fuses Step C (`odd_len` FFTs of size `pow2_len in {2, 4, 8}`) and Step D transpose into one pass.
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn small_pow2_fuse_f64<S: Simd, const INV: bool>(
     simd: S,
     src_re: &[f64],

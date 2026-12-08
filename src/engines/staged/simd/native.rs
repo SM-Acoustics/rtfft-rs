@@ -15,7 +15,7 @@ use fearless_simd::{Simd, f32x8, prelude::*};
 /// Keeps `base` as the outer loop (L1d spatial locality), loads contiguous twiddles directly
 /// (unit-stride in default ROM mode), uses `chunks_exact_mut` + `split_at_mut` for bounds-check
 /// elision, and handles `half == 16` on 16-lane (AVX-512) targets via `f32x8` without scalar fallback.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stage_native_simd<S: Simd>(
     simd: S,
     re: &mut [f32],

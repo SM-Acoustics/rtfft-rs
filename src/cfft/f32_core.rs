@@ -104,7 +104,7 @@ pub(crate) fn cfft_direct_f32_in_place_scalar<const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn pass0_r4_scalar<const INV: bool>(
     in_re: &[f32],
     in_im: &[f32],
@@ -142,7 +142,7 @@ pub(super) fn pass0_r4_scalar<const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn pass0_r8_scalar<const INV: bool>(
     in_re: &[f32],
     in_im: &[f32],
@@ -199,7 +199,7 @@ pub(super) fn pass0_r8_scalar<const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dft4_pair<const INV: bool>(
     xr: [f32; 4],
     xi: [f32; 4],
@@ -234,7 +234,7 @@ fn dft4_pair<const INV: bool>(
 }
 
 /// Evaluates `(c1, s1, c2, s2)` for `W_{4*s}^k` and `W_{4*s}^{2k}` (`s >= 4`, `k < s`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r4_tw12_f32(s: usize, k: usize) -> (f32, f32, f32, f32) {
     let (c1, s1) = twiddle_w1_scalar(s, k);
     let h = s >> 1;
@@ -257,7 +257,7 @@ pub(super) fn r4_tw12_f32(s: usize, k: usize) -> (f32, f32, f32, f32) {
     (c1, s1, c2, s2)
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stage_r4_scalar<const INV: bool>(
     src_re: &[f32],
     src_im: &[f32],

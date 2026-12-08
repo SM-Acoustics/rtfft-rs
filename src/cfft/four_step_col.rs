@@ -13,12 +13,12 @@ use fearless_simd::{f32x4, f32x8, f32x16};
 #[cfg(feature = "f64")]
 use fearless_simd::{f64x2, f64x4, f64x8};
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn cmul_pos_v<S: Simd, V: SimdFloat<S>>(ar: V, ai: V, br: V, bi: V) -> (V, V) {
     (mul_diff!(ar, br, ai, bi), ar.mul_add(bi, ai * br))
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn cmul_dir_v<S: Simd, V: SimdFloat<S>, const INV: bool>(xr: V, xi: V, wc: V, ws: V) -> (V, V) {
     if INV {
         (mul_diff!(xr, wc, xi, ws), xr.mul_add(ws, xi * wc))
@@ -27,7 +27,7 @@ fn cmul_dir_v<S: Simd, V: SimdFloat<S>, const INV: bool>(xr: V, xi: V, wc: V, ws
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dft4_v<S: Simd, V: SimdFloat<S>, const INV: bool>(r: [V; 4], i: [V; 4]) -> ([V; 4], [V; 4]) {
     let (a0r, a0i) = (r[0] + r[2], i[0] + i[2]);
     let (a1r, a1i) = (r[0] - r[2], i[0] - i[2]);
@@ -47,7 +47,7 @@ fn dft4_v<S: Simd, V: SimdFloat<S>, const INV: bool>(r: [V; 4], i: [V; 4]) -> ([
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn pass0_col<
     S: Simd,
     V: SimdFloat<S, Element = F>,
@@ -159,7 +159,7 @@ fn pass0_col<
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_r4_col<
     S: Simd,
     V: SimdFloat<S, Element = F>,
@@ -225,7 +225,7 @@ fn stage_r4_col<
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn final_tw_col<
     S: Simd,
     V: SimdFloat<S, Element = F>,
@@ -319,7 +319,7 @@ fn final_tw_col<
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn step1_col_simd<
     S: Simd,
     V: SimdFloat<S, Element = F>,
@@ -363,7 +363,7 @@ fn step1_col_simd<
 }
 
 #[cfg(feature = "f32")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn four_step_step1_f32_simd<S: Simd, const INV: bool>(
     simd: S,
     io: &mut Step1Io<'_, f32>,
@@ -383,7 +383,7 @@ pub(crate) fn four_step_step1_f32_simd<S: Simd, const INV: bool>(
 }
 
 #[cfg(feature = "f64")]
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn four_step_step1_f64_simd<S: Simd, const INV: bool>(
     simd: S,
     io: &mut Step1Io<'_, f64>,

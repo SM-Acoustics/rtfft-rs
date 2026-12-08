@@ -14,7 +14,7 @@ use super::{
     ZERO_SPECTRUM_EXP, q31_fft_steps, q31_fft_supports, q31_rfft_words,
 };
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn count(_pairs: u64, _cmuls: u64) {
     #[cfg(test)]
     opcount::note(_pairs, _cmuls);
@@ -22,7 +22,7 @@ pub(super) fn count(_pairs: u64, _cmuls: u64) {
 
 /// Twiddle `(cos, sin)` of `2*pi*idx/2048` as Q1.31 `i32` for `0 < idx < 1024`, `idx != 512`
 /// (the unit twiddles are applied exactly by the callers).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn twiddle_i32(idx: usize) -> (i32, i32) {
     const Q: usize = Q31_TW_QUARTER;
     let idx = idx & (2 * Q - 1);
@@ -35,7 +35,7 @@ fn twiddle_i32(idx: usize) -> (i32, i32) {
 }
 
 /// `RNE((w * b - v * c) / 2^31)` with `i32 * i32 -> i64` products (`mul` + `mulh` on RV32IM).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn cmul_part(w: i32, b: i32, v: i32, c: i32) -> i32 {
     rne31(w as i64 * b as i64 - v as i64 * c as i64)
 }
@@ -142,7 +142,7 @@ pub(super) fn cfft_stage<B: Words32 + ?Sized>(
 ///
 /// Callers must ensure `n` is a power of two in `64..=2048`, `step < q31_fft_steps(n)`, and
 /// `buf` holds at least `q31_rfft_words(n)` `i32` words.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub fn q31_rfft_step<B: Words32 + ?Sized, F: Fn(usize) -> i32>(
     n: usize,
     step: usize,
@@ -272,7 +272,7 @@ fn untangle<B: Words32 + ?Sized>(buf: &mut B, m: usize, st: &mut Q31StepState) {
 ///
 /// Callers must ensure `n` is a power of two in `64..=2048`, `step < q31_fft_steps(n)`, and
 /// `buf` holds at least `q31_irfft_words(n)` `i32` words.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub fn q31_irfft_step<B: Words32 + ?Sized>(
     n: usize,
     step: usize,
@@ -396,7 +396,7 @@ fn tangle<B: Words32 + ?Sized>(buf: &mut B, m: usize, sh: i32) -> u32 {
 
 /// Time sample `i` (`0..n`) of a finished inverse transform (`x(2m) = Re z(m)`,
 /// `x(2m+1) = Im z(m)`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub fn q31_irfft_sample<B: Words32 + ?Sized>(buf: &B, n: usize, i: usize) -> i32 {
     let zr0 = n + 2;
     if i & 1 == 0 {

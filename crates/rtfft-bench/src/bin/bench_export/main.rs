@@ -149,7 +149,7 @@ fn main() {
     if let Some(path) = &cli.spectrum_csv {
         ensure_parent(path);
         match spectrum::export(path) {
-            Ok(summary) => eprintln!("wrote {path}\n{summary}"),
+            Ok(summary) => eprintln!("{summary}"),
             Err(e) => failures.push(format!("spectrum: {e}")),
         }
     }

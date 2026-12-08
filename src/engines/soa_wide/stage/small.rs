@@ -8,7 +8,7 @@ use crate::tables::{FRAC_1_SQRT_2_F32, load_w1_f32x4};
 use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
 
 /// Register-hoisted Stockham Radix-4 stage for `s == 4` (zero twiddle loads in loop).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stockham_r4_s4_simd<S: Simd, const INVERSE: bool>(
     simd: S,
     src_re: &[f32],
@@ -95,7 +95,7 @@ pub(super) fn stockham_r4_s4_simd<S: Simd, const INVERSE: bool>(
 /// On 8/16-lane targets (AVX2/AVX-512), uses a single `f32x8` butterfly per block.
 /// On 4-lane targets (NEON/SSE/WASM), processes tiles of 4 blocks (`lo` half then `hi` half)
 /// when `q >= 4` so only 6 twiddle vectors stay live at once, eliminating NEON register spills.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stockham_r4_s8_simd<S: Simd, const INVERSE: bool>(
     simd: S,
     src_re: &[f32],

@@ -4,7 +4,9 @@
 //! AoSoA-`W` (`f64x2` / `f64x4` / `f64x8`) vector abstraction, Radix-4 butterfly, twiddle loader,
 //! and fused `pass0 -> AoSoA-W` kernels for `f64_fft`.
 
-use crate::two_table::{FRAC_1_SQRT_2_F64, twiddle_pow2_f64};
+use crate::two_table::FRAC_1_SQRT_2_F64;
+#[cfg(feature = "compact-fft-rom")]
+use crate::two_table::twiddle_pow2_f64;
 use fearless_simd::{Simd, f64x2, f64x4, f64x8, prelude::*};
 
 /// AoSoA-`W` vector operations in `f64` (`W in {2, 4, 8}`).
@@ -31,19 +33,19 @@ pub(super) trait F64Vec<S: Simd, const W: usize>:
 macro_rules! impl_f64_vec {
     ($ty:ident, $w:expr) => {
         impl<S: Simd> F64Vec<S, $w> for $ty<S> {
-            #[inline(always)]
+            #[cfg_attr(not(debug_assertions), inline(always))]
             fn ld(simd: S, src: &[f64]) -> Self {
                 Self::from_slice(simd, &src[..$w])
             }
-            #[inline(always)]
+            #[cfg_attr(not(debug_assertions), inline(always))]
             fn st(self, dst: &mut [f64]) {
                 self.store_slice(&mut dst[..$w]);
             }
-            #[inline(always)]
+            #[cfg_attr(not(debug_assertions), inline(always))]
             fn fmadd(self, a: Self, b: Self) -> Self {
                 self.mul_add(a, b)
             }
-            #[inline(always)]
+            #[cfg_attr(not(debug_assertions), inline(always))]
             fn fmsub(self, a: Self, b: Self) -> Self {
                 self.mul_sub(a, b)
             }
@@ -55,7 +57,7 @@ impl_f64_vec!(f64x2, 2);
 impl_f64_vec!(f64x4, 4);
 impl_f64_vec!(f64x8, 8);
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn dft4_f64<const INV: bool>(
     xr: [f64; 4],
     xi: [f64; 4],
@@ -89,7 +91,7 @@ fn dft4_f64<const INV: bool>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn write_r4_aosoa<const W: usize>(dst: &mut [f64; 8], yr: [f64; 4], yi: [f64; 4]) {
     if W == 4 {
         dst[0..4].copy_from_slice(&yr);
@@ -106,7 +108,7 @@ fn write_r4_aosoa<const W: usize>(dst: &mut [f64; 8], yr: [f64; 4], yi: [f64; 4]
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn write_r8_aosoa<const W: usize>(dst: &mut [f64; 16], yr: [f64; 8], yi: [f64; 8]) {
     if W == 8 {
         dst[0..8].copy_from_slice(&yr);
@@ -128,7 +130,7 @@ fn write_r8_aosoa<const W: usize>(dst: &mut [f64; 16], yr: [f64; 8], yi: [f64; 8
 }
 
 /// Fused Radix-4 pass-0 directly from SoA `(in_re, in_im)` into two-half `AoSoA<W>` (`W in {2, 4}`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn pass0_r4_to_aosoa_f64<const W: usize, const INV: bool>(
     in_re: &[f64],
     in_im: &[f64],
@@ -166,7 +168,7 @@ pub(super) fn pass0_r4_to_aosoa_f64<const W: usize, const INV: bool>(
 }
 
 /// Fused Radix-8 pass-0 directly from SoA `(in_re, in_im)` into two-half `AoSoA<W>` (`W in {2, 4, 8}`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn pass0_r8_to_aosoa_f64<const W: usize, const INV: bool>(
     in_re: &[f64],
     in_im: &[f64],
@@ -257,7 +259,46 @@ pub(super) fn pass0_r8_to_aosoa_f64<const W: usize, const INV: bool>(
     }
 }
 
-#[inline(always)]
+/// Radix-4 twiddles `[c1, s1, c2, s2, c3, s3]` of stage `span = 4 s` for `k = 0, W, 2 W, ..`
+/// (`s >= W`): contiguous per-stage ROM rows (default), or two-table products (`compact-fft-rom`).
+#[cfg(not(feature = "compact-fft-rom"))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
+    simd: S,
+    span: usize,
+) -> impl Iterator<Item = [V; 6]> {
+    let [c1, s1, c2, s2, c3, s3] = super::rom::stage_rows(span >> 2);
+    let ch = |row: &'static [f64]| row.as_chunks::<W>().0.iter();
+    ch(c1)
+        .zip(ch(s1))
+        .zip(ch(c2).zip(ch(s2)))
+        .zip(ch(c3).zip(ch(s3)))
+        .map(move |(((c1, s1), (c2, s2)), (c3, s3))| {
+            [
+                V::ld(simd, c1),
+                V::ld(simd, s1),
+                V::ld(simd, c2),
+                V::ld(simd, s2),
+                V::ld(simd, c3),
+                V::ld(simd, s3),
+            ]
+        })
+}
+
+/// Compact-ROM [`r4_tw_iter`]: two-table products per lane.
+#[cfg(feature = "compact-fft-rom")]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
+    simd: S,
+    span: usize,
+) -> impl Iterator<Item = [V; 6]> {
+    (0..span >> 2)
+        .step_by(W)
+        .map(move |k| load_r4_tw_f64::<S, V, W>(simd, span, k))
+}
+
+#[cfg(feature = "compact-fft-rom")]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn load_r4_tw_f64<S: Simd, V: F64Vec<S, W>, const W: usize>(
     simd: S,
     span: usize,
@@ -291,7 +332,7 @@ pub(super) fn load_r4_tw_f64<S: Simd, V: F64Vec<S, W>, const W: usize>(
     ]
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn r4_bfly_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
     x: [V; 8],
     tw: [V; 6],

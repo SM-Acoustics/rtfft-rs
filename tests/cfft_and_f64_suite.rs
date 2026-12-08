@@ -188,7 +188,12 @@ fn cfft_f32_direct_and_four_step_match_oracle() {
 fn cfft_and_rfft_f64_exceed_290_db_and_parseval_1e13() {
     use rtfft::{Backend, CfftF64Plan, FftError, RtFftF64Plan};
 
-    assert_eq!(CfftF64Plan::rom_bytes(), 16_400);
+    let stage_rom = if cfg!(feature = "compact-fft-rom") {
+        0
+    } else {
+        393_024
+    };
+    assert_eq!(CfftF64Plan::rom_bytes(), 16_400 + stage_rom);
     assert_eq!(
         CfftF64Plan::new(3).unwrap_err(),
         FftError::UnsupportedSize { size: 3 }
