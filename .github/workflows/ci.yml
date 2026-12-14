@@ -26,7 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned: a new stable's lints or codegen must not turn main red without a commit.
+      # Bump deliberately, in its own PR. MSRV stays enforced by sm-eng-006.yml.
+      - uses: dtolnay/rust-toolchain@1.97.0
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
@@ -77,7 +79,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned: a new stable's lints or codegen must not turn main red without a commit.
+      # Bump deliberately, in its own PR. MSRV stays enforced by sm-eng-006.yml.
+      - uses: dtolnay/rust-toolchain@1.97.0
         with:
           targets: thumbv7em-none-eabihf, thumbv6m-none-eabi, riscv32imac-unknown-none-elf, riscv32imafc-unknown-none-elf, aarch64-unknown-none
           components: llvm-tools
