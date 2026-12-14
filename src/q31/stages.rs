@@ -4,8 +4,8 @@
 //! Mixed Radix-4 / initial Radix-2 BFP-32 complex stages and Sorensen real-input packing.
 
 use super::bfp::{
-    Words32, bit_reverse, bitlen, entry_shift_safe, headroom_shift, headroom_shift_safe, rne31,
-    scale_to_fit, shr_rne,
+    Words32, bit_reverse, bitlen, div_pow2, entry_shift_safe, headroom_shift, headroom_shift_safe,
+    rne31, scale_to_fit, shr_rne,
 };
 use super::radix4::cfft_stage_r4;
 use super::tables::{MAX_Q31_FFT_SIZE, Q31_TW_QUARTER, TWIDDLE_COS_Q31_2048};
@@ -91,7 +91,7 @@ pub(super) fn cfft_stage<B: Words32 + ?Sized>(
     s: u32,
 ) -> u32 {
     let step = half << 1;
-    let tw_stride = MAX_Q31_FFT_SIZE / step;
+    let tw_stride = div_pow2(MAX_Q31_FFT_SIZE, step);
     let quarter = half / 2;
     let mut or_abs = 0u32;
     for k in 0..half {
@@ -124,7 +124,7 @@ pub(super) fn cfft_stage<B: Words32 + ?Sized>(
             i0 += step;
         }
     }
-    let groups = (m / step) as u64;
+    let groups = div_pow2(m, step) as u64;
     let exact = if half >= 2 { 2 } else { 1 };
     count(half as u64 * groups, (half as u64 - exact) * groups);
     or_abs
@@ -235,7 +235,7 @@ fn untangle<B: Words32 + ?Sized>(buf: &mut B, m: usize, st: &mut Q31StepState) {
     buf.st(im0 + h, hi);
     or_abs |= hr.unsigned_abs() | hi.unsigned_abs();
 
-    let stride = MAX_Q31_FFT_SIZE / (2 * m);
+    let stride = div_pow2(MAX_Q31_FFT_SIZE, 2 * m);
     for k in 1..h {
         let mk = m - k;
         let a = shr_rne(buf.ld(k), s);
@@ -364,7 +364,7 @@ fn tangle<B: Words32 + ?Sized>(buf: &mut B, m: usize, sh: i32) -> u32 {
     buf.st(zi0 + br_h, i);
     max_abs = max_abs.max(r.unsigned_abs()).max(i.unsigned_abs());
 
-    let stride = MAX_Q31_FFT_SIZE / n;
+    let stride = div_pow2(MAX_Q31_FFT_SIZE, n);
     for k in 1..h {
         let mk = m - k;
         let xr1 = scale_to_fit(buf.ld(k), sh);

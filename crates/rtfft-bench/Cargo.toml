@@ -15,4 +15,4 @@ fearless_simd = "1.3.0"
 microfft = { version = "0.6.0", default-features = false, features = ["size-16384"] }
 realfft = "3.4"
 rustfft = "6.2"
-zldsp-fft = { git = "https://github.com/SalatielBM22/zldsp-fft-rs" }
+zldsp-fft = { package = "timeless-fft", git = "https://github.com/SalatielBM22/TimeLessFFT", rev = "feb28b680110355e7e4abebb723d28a22cdea90c" }

@@ -17,7 +17,7 @@
 //! overflow while fusing the BFP shift `s` directly into the `i64` complex-multiply rounding
 //! (`>> (31 + s)`) for single-rounding accuracy and 6 fewer pre-shifts per butterfly.
 
-use super::bfp::{Words32, round_shift_even_i64, shr_rne};
+use super::bfp::{Words32, div_pow2, round_shift_even_i64, shr_rne};
 use super::stages::count;
 use super::tables::{MAX_Q31_FFT_SIZE, Q31_TW_QUARTER, TWIDDLE_COS_Q31_2048};
 
@@ -122,7 +122,7 @@ pub(super) fn cfft_stage_r4<B: Words32 + ?Sized>(
     s: u32,
 ) -> u32 {
     let step = q << 2;
-    let groups = (m / step) as u64;
+    let groups = div_pow2(m, step) as u64;
     let mut max_abs = 0u32;
 
     // `k = 0`: W^0 = 1 for all three branches (0 multiplications).
@@ -186,7 +186,7 @@ pub(super) fn cfft_stage_r4<B: Words32 + ?Sized>(
         i0 += step;
     }
 
-    let tw_stride = MAX_Q31_FFT_SIZE / step;
+    let tw_stride = div_pow2(MAX_Q31_FFT_SIZE, step);
     for k in 1..q {
         if k == half_q {
             continue;

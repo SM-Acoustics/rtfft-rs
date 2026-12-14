@@ -15,6 +15,18 @@ pub use rtcore_dsp::fixed::words::{
     Words32, Words64, load_i32_from_i16, load_i64_from_i16, store_i32_to_i16, store_i64_to_i16,
 };
 
+/// `num / den` for a power-of-two `den`, lowered as a shift.
+///
+/// Every span a validated Q31 plan feeds the stage kernels (`m`, `2 * m`, `4 * q`) is a power of
+/// two, so the shift is exact; it also keeps those kernels free of the division-by-zero panic
+/// edge that a runtime `/` would carry. A non-power-of-two `den` is a caller bug, caught in debug
+/// builds.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) const fn div_pow2(num: usize, den: usize) -> usize {
+    debug_assert!(den.is_power_of_two());
+    num >> den.trailing_zeros()
+}
+
 /// Packs `2 * bins` `i64` accumulators in-place into Q1.31 BFP spectrum words bounded by
 /// `PAIR_LIMIT_BITS`, delegating to [`rtcore_dsp::fixed::bfp::acc_i64_to_bfp_spectrum_in_place`].
 #[inline]

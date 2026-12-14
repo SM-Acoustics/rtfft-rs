@@ -96,19 +96,18 @@ pub(super) fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize
         (wb_im - a_im).reverse().store_slice(oi_hi);
     }
 
-    let last_lo = &lo_pkts[np - 1];
-    let first_hi = &hi_pkts[0];
+    let [lo_re, lo_im] = &lo_pkts[np - 1];
+    let [hi_re, hi_im] = &hi_pkts[0];
     let base_k = half_m - W;
-    for lane in 1..W {
+    // Lane `l` of the last low packet pairs with lane `W - l` of the first high
+    // packet; reversing the high lanes walks that mirror without indexing.
+    let lanes = lo_re[1..]
+        .iter()
+        .zip(&lo_im[1..])
+        .zip(hi_re[1..].iter().rev().zip(hi_im[1..].iter().rev()));
+    for (lane, ((&a, &b), (&c, &d))) in (1..W).zip(lanes) {
         let k = base_k + lane;
         let mk = m - k;
-        let hi_lane = W - lane;
-        let (a, b, c, d) = (
-            last_lo[0][lane],
-            last_lo[1][lane],
-            first_hi[0][hi_lane],
-            first_hi[1][hi_lane],
-        );
         let a_re = 0.5 * (a + c);
         let a_im = 0.5 * (b - d);
         let b_re = 0.5 * (b + d);
@@ -226,11 +225,17 @@ pub(super) fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usi
     first_hi[0][0] = inv_m * spec_re[half_m];
     first_hi[1][0] = -inv_m * spec_im[half_m];
 
+    let [lo_re, lo_im] = last_lo;
+    let [hi_re, hi_im] = first_hi;
     let base_k = half_m - W;
-    for lane in 1..W {
+    // Same lane mirror as the R2C tail: lane `l` low, lane `W - l` high.
+    let lanes = lo_re[1..]
+        .iter_mut()
+        .zip(lo_im[1..].iter_mut())
+        .zip(hi_re[1..].iter_mut().rev().zip(hi_im[1..].iter_mut().rev()));
+    for (lane, ((lr, li), (hr, hi))) in (1..W).zip(lanes) {
         let k = base_k + lane;
         let mk = m - k;
-        let hi_lane = W - lane;
         let (xr1, xi1, xr2, xi2) = (spec_re[k], spec_im[k], spec_re[mk], spec_im[mk]);
         let e_re = inv_n * (xr1 + xr2);
         let e_im = inv_n * (xi1 - xi2);
@@ -239,9 +244,9 @@ pub(super) fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usi
         let (wc, ws) = twiddle_w1_scalar(half_m, k);
         let o_re = wc * d_re - ws * d_im;
         let o_im = wc * d_im + ws * d_re;
-        last_lo[0][lane] = e_re - o_im;
-        last_lo[1][lane] = e_im + o_re;
-        first_hi[0][hi_lane] = e_re + o_im;
-        first_hi[1][hi_lane] = o_re - e_im;
+        *lr = e_re - o_im;
+        *li = e_im + o_re;
+        *hr = e_re + o_im;
+        *hi = o_re - e_im;
     }
 }
