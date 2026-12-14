@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Panic-free views for the strided scalar kernels (Stockham passes, Four-Step columns).
+//! Panic-free views for the strided kernels (Stockham passes, AoSoA stages, Four-Step columns).
 //!
 //! A radix-`K` pass reads `x[p], x[p + q], .., x[p + (K-1) q]`. Indexing that pattern leaves a
 //! bounds check (and a panic edge) per load. These helpers cut the buffer once into `K` parts of
@@ -110,6 +110,45 @@ pub(crate) fn lockstep8<It: Iterator>(
 #[inline(always)]
 pub(crate) fn group4<It: Iterator>(mut it: It) -> impl Iterator<Item = [It::Item; 4]> {
     core::iter::from_fn(move || Some([it.next()?, it.next()?, it.next()?, it.next()?]))
+}
+
+/// `(heads, tails)` of a [`split4`] / [`split4_mut`].
+#[cfg(feature = "f32")]
+pub(crate) type Halves<X> = (X, X);
+
+/// `x[..K * len]` cut into `K` parts of `len` elements, each split in two halves of `len / 2`:
+/// `(first halves, second halves)`. `None` when `x` is shorter or `len < 2`.
+#[cfg(feature = "f32")]
+#[inline(always)]
+pub(crate) fn halved_parts<T, const K: usize>(x: &[T], len: usize) -> Option<Halves<[&[T]; K]>> {
+    let half = len / 2;
+    if half == 0 {
+        return None;
+    }
+    let mut lo: [&[T]; K] = [&[]; K];
+    let mut hi: [&[T]; K] = [&[]; K];
+    for ((l, h), part) in lo.iter_mut().zip(hi.iter_mut()).zip(parts::<T, K>(x, len)?) {
+        (*l, *h) = part.split_at_checked(half)?;
+    }
+    Some((lo, hi))
+}
+
+/// Splits each of four slices at `at`: `(heads, tails)`, or `None` when any is shorter.
+#[cfg(feature = "f32")]
+#[inline(always)]
+pub(crate) fn split4<T>(x: [&[T]; 4], at: usize) -> Option<Halves<[&[T]; 4]>> {
+    let [a, b, c, d] = x.map(|v| v.split_at_checked(at));
+    let ((a0, a1), (b0, b1), (c0, c1), (d0, d1)) = (a?, b?, c?, d?);
+    Some(([a0, b0, c0, d0], [a1, b1, c1, d1]))
+}
+
+/// Mutable counterpart of [`split4`].
+#[cfg(feature = "f32")]
+#[inline(always)]
+pub(crate) fn split4_mut<T>(x: [&mut [T]; 4], at: usize) -> Option<Halves<[&mut [T]; 4]>> {
+    let [a, b, c, d] = x.map(|v| v.split_at_mut_checked(at));
+    let ((a0, a1), (b0, b1), (c0, c1), (d0, d1)) = (a?, b?, c?, d?);
+    Some(([a0, b0, c0, d0], [a1, b1, c1, d1]))
 }
 
 #[cfg(test)]

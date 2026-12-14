@@ -32,10 +32,10 @@ fn cfft_aosoa_impl<
     let num_passes = (log2_n as usize) >> 1;
 
     {
-        let mut cur_lo: &mut [f32] = &mut sc_lo[..n];
-        let mut cur_hi: &mut [f32] = &mut sc_hi[..n];
-        let mut nxt_lo: &mut [f32] = &mut out_re[..n];
-        let mut nxt_hi: &mut [f32] = &mut out_im[..n];
+        let mut cur_lo: &mut [f32] = sc_lo;
+        let mut cur_hi: &mut [f32] = sc_hi;
+        let mut nxt_lo: &mut [f32] = out_re;
+        let mut nxt_hi: &mut [f32] = out_im;
         if (num_passes & 1) == 1 {
             core::mem::swap(&mut cur_lo, &mut nxt_lo);
             core::mem::swap(&mut cur_hi, &mut nxt_hi);
@@ -94,17 +94,9 @@ fn cfft_aosoa_impl_ip<
     let mut in_scratch = true;
     while (s << 2) < n {
         if in_scratch {
-            stockham_r4_stage_aosoa::<I, V, W, INV>(
-                isa,
-                sc_lo,
-                sc_hi,
-                &mut re[..n],
-                &mut im[..n],
-                n,
-                s,
-            );
+            stockham_r4_stage_aosoa::<I, V, W, INV>(isa, sc_lo, sc_hi, re, im, n, s);
         } else {
-            stockham_r4_stage_aosoa::<I, V, W, INV>(isa, &re[..n], &im[..n], sc_lo, sc_hi, n, s);
+            stockham_r4_stage_aosoa::<I, V, W, INV>(isa, re, im, sc_lo, sc_hi, n, s);
         }
         in_scratch = !in_scratch;
         s <<= 2;
@@ -113,9 +105,17 @@ fn cfft_aosoa_impl_ip<
     if in_scratch {
         stockham_r4_final_soa_aosoa::<I, V, W, INV>(isa, sc_lo, sc_hi, re, im, n);
     } else {
-        stockham_r4_final_soa_aosoa::<I, V, W, INV>(isa, &re[..n], &im[..n], sc_lo, sc_hi, n);
-        re[..n].copy_from_slice(&sc_lo[..n]);
-        im[..n].copy_from_slice(&sc_hi[..n]);
+        stockham_r4_final_soa_aosoa::<I, V, W, INV>(isa, re, im, sc_lo, sc_hi, n);
+        copy(re, sc_lo);
+        copy(im, sc_hi);
+    }
+}
+
+/// Copies `src` into `dst` element-wise (no length-mismatch panic edge).
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn copy(dst: &mut [f32], src: &[f32]) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d = *s;
     }
 }
 
@@ -134,6 +134,16 @@ pub(crate) fn cfft_aosoa_f32<I: Isa, const INV: bool, const HAS_SCALE: bool>(
     n: usize,
     scale: f32,
 ) {
+    let (Some(in_re), Some(in_im), Some(out_re), Some(out_im), Some(sc_lo), Some(sc_hi)) = (
+        in_re.get(..n),
+        in_im.get(..n),
+        out_re.get_mut(..n),
+        out_im.get_mut(..n),
+        sc_lo.get_mut(..n),
+        sc_hi.get_mut(..n),
+    ) else {
+        return;
+    };
     #[cfg(any(
         test,
         feature = "__internal_bench",
@@ -165,6 +175,14 @@ pub(crate) fn cfft_aosoa_f32_in_place<I: Isa, const INV: bool, const HAS_SCALE: 
     n: usize,
     scale: f32,
 ) {
+    let (Some(re), Some(im), Some(sc_lo), Some(sc_hi)) = (
+        re.get_mut(..n),
+        im.get_mut(..n),
+        sc_lo.get_mut(..n),
+        sc_hi.get_mut(..n),
+    ) else {
+        return;
+    };
     #[cfg(any(
         test,
         feature = "__internal_bench",

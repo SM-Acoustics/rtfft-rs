@@ -18,27 +18,41 @@ pub(super) trait F64Vec<I: Isa, const W: usize>:
     + core::ops::Mul<Output = Self>
     + core::ops::Neg<Output = Self>
 {
-    fn ld(isa: I, src: &[f64]) -> Self;
-    fn st(self, dst: &mut [f64]);
+    fn ld(isa: I, src: &[f64; W]) -> Self;
     fn fmadd(self, a: Self, b: Self) -> Self;
     fn fmsub(self, a: Self, b: Self) -> Self;
-    fn ld_pkt(isa: I, pkt: &[f64]) -> (Self, Self) {
-        (Self::ld(isa, &pkt[..W]), Self::ld(isa, &pkt[W..2 * W]))
-    }
-    fn st_pkt(re: Self, im: Self, pkt: &mut [f64]) {
-        re.st(&mut pkt[..W]);
-        im.st(&mut pkt[W..2 * W]);
-    }
+    /// Loads `src[at..at + W]`, or `None` when `src` is shorter.
+    fn ld_at(isa: I, src: &[f64], at: usize) -> Option<Self>;
+    /// Stores into `dst[at..at + W]`, or `None` (nothing written) when `dst` is shorter.
+    fn st_at(self, dst: &mut [f64], at: usize) -> Option<()>;
+    /// Loads the AoSoA-`W` packet `[re(W), im(W)]` at `pkt[at..]`.
+    fn ld_pkt(isa: I, pkt: &[f64], at: usize) -> Option<(Self, Self)>;
+    /// Stores the AoSoA-`W` packet `[re(W), im(W)]` at `pkt[at..]`.
+    fn st_pkt(re: Self, im: Self, pkt: &mut [f64], at: usize) -> Option<()>;
 }
 
 impl<I: Isa, V: FloatVec<I, Elem = f64, Array = [f64; W]>, const W: usize> F64Vec<I, W> for V {
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn ld(isa: I, src: &[f64]) -> Self {
-        Self::from_slice(isa, &src[..W])
+    fn ld(isa: I, src: &[f64; W]) -> Self {
+        Self::from_slice(isa, src)
     }
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn st(self, dst: &mut [f64]) {
-        self.store_slice(&mut dst[..W]);
+    fn ld_at(isa: I, src: &[f64], at: usize) -> Option<Self> {
+        Some(Self::split_load(isa, src.get(at..)?)?.0)
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn st_at(self, dst: &mut [f64], at: usize) -> Option<()> {
+        self.split_store(dst.get_mut(at..)?).ok().map(drop)
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn ld_pkt(isa: I, pkt: &[f64], at: usize) -> Option<(Self, Self)> {
+        let (re, rest) = Self::split_load(isa, pkt.get(at..)?)?;
+        Some((re, Self::split_load(isa, rest)?.0))
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn st_pkt(re: Self, im: Self, pkt: &mut [f64], at: usize) -> Option<()> {
+        let rest = re.split_store(pkt.get_mut(at..)?).ok()?;
+        im.split_store(rest).ok().map(drop)
     }
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn fmadd(self, a: Self, b: Self) -> Self {
@@ -269,32 +283,17 @@ pub(super) fn load_r4_tw_f64<I: Isa, V: F64Vec<I, W>, const W: usize>(
     span: usize,
     k: usize,
 ) -> [V; 6] {
-    let mut c1a = [0.0f64; 8];
-    let mut s1a = [0.0f64; 8];
-    let mut c2a = [0.0f64; 8];
-    let mut s2a = [0.0f64; 8];
-    let mut c3a = [0.0f64; 8];
-    let mut s3a = [0.0f64; 8];
-    for l in 0..W {
-        let kl = k + l;
-        let (c1, s1) = twiddle_pow2_f64(span, kl);
-        let (c2, s2) = twiddle_pow2_f64(span, 2 * kl);
-        let (c3, s3) = twiddle_pow2_f64(span, 3 * kl);
-        c1a[l] = c1;
-        s1a[l] = s1;
-        c2a[l] = c2;
-        s2a[l] = s2;
-        c3a[l] = c3;
-        s3a[l] = s3;
-    }
-    [
-        V::ld(isa, &c1a[..W]),
-        V::ld(isa, &s1a[..W]),
-        V::ld(isa, &c2a[..W]),
-        V::ld(isa, &s2a[..W]),
-        V::ld(isa, &c3a[..W]),
-        V::ld(isa, &s3a[..W]),
-    ]
+    // `[cos(m), sin(m)]` lanes of `W^(m (k + l))`, `l = 0..W`.
+    let lanes = |m: usize| {
+        let mut c = [0.0f64; W];
+        let mut s = [0.0f64; W];
+        for (l, (c, s)) in c.iter_mut().zip(s.iter_mut()).enumerate() {
+            (*c, *s) = twiddle_pow2_f64(span, m * (k + l));
+        }
+        (V::ld(isa, &c), V::ld(isa, &s))
+    };
+    let ((c1, s1), (c2, s2), (c3, s3)) = (lanes(1), lanes(2), lanes(3));
+    [c1, s1, c2, s2, c3, s3]
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]

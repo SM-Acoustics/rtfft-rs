@@ -11,6 +11,8 @@
 //! the stage's contiguous `W^1` table. Kernels load `W` consecutive `k` with one vector load per
 //! row instead of `3 W` two-table products (`twiddle_pow2_f64`).
 
+use crate::split::parts;
+
 #[repr(C, align(64))]
 pub(crate) struct CacheAligned<T>(pub(crate) T);
 
@@ -23,16 +25,18 @@ pub(crate) const TW_R4_F64_BYTES: usize = TW_R4_F64_LEN * core::mem::size_of::<f
 pub(crate) const TW_R4_F64_MAX_S: usize = 4096;
 
 /// The six `s`-entry rows `[c1, s1, c2, s2, c3, s3]` of stage `s` (power of two, `4..=4096`).
+///
+/// A stage outside the ROM yields six empty rows (the stage loops then walk nothing) instead of
+/// a panic edge in the hot path; the plans only build stages the ROM covers.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stage_rows(s: usize) -> [&'static [f64]; 6] {
     debug_assert!(s.is_power_of_two() && (4..=TW_R4_F64_MAX_S).contains(&s));
-    let rows = &TW_R4_F64.0[6 * (s - 4)..6 * (s - 4) + 6 * s];
-    let (c1, rest) = rows.split_at(s);
-    let (s1, rest) = rest.split_at(s);
-    let (c2, rest) = rest.split_at(s);
-    let (s2, rest) = rest.split_at(s);
-    let (c3, s3) = rest.split_at(s);
-    [c1, s1, c2, s2, c3, s3]
+    let rows = s
+        .checked_sub(4)
+        .and_then(|d| d.checked_mul(6))
+        .and_then(|off| TW_R4_F64.0.get(off..));
+    rows.and_then(|rows| parts::<_, 6>(rows, s))
+        .unwrap_or([&[]; 6])
 }
 
 #[cfg(test)]

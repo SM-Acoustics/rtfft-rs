@@ -17,6 +17,10 @@ use super::lane8::stage_s4_half_aosoa8;
 use super::vec::compute_w3;
 use super::vec::{AosoaVec, r4_bfly, rows, rows_mut};
 use crate::simd::prelude::*;
+use crate::split::{blocks, blocks_mut, lockstep4, parts, parts_mut};
+#[cfg(feature = "compact-fft-rom")]
+use crate::split::{split4, split4_mut};
+use core::num::NonZero;
 
 /// Register-hoisted Stockham Radix-4 stage with one packet per block (`s == W`: AoSoA-4 `s == 4`,
 /// AoSoA-8 `s == 8`): 4 input streams + 1 contiguous 4-packet output stream.
@@ -61,40 +65,18 @@ fn stage_hoist1_half_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INVE
 /// Only **9 active memory streams** (4 in + 4 out + 1 packed twiddle), **0 `W^3` synthesis**,
 /// **0 `fneg`**, **0 bounds checks**, and **0 stack spills** (`KB = 1`).
 #[cfg(not(feature = "compact-fft-rom"))]
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_full_packed_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INVERSE: bool>(
     isa: I,
-    q0: &[f32],
-    q1: &[f32],
-    q2: &[f32],
-    q3: &[f32],
-    d0: &mut [f32],
-    d1: &mut [f32],
-    d2: &mut [f32],
-    d3: &mut [f32],
+    q: [&[f32]; 4],
+    d: [&mut [f32]; 4],
     tw: &[V::Tw],
 ) {
-    let s2 = tw.len() * 2 * W;
-    let in_iter = rows::<W, 2>(&q0[..s2])
-        .iter()
-        .zip(rows::<W, 2>(&q1[..s2]).iter())
-        .zip(
-            rows::<W, 2>(&q2[..s2])
-                .iter()
-                .zip(rows::<W, 2>(&q3[..s2]).iter()),
-        );
-    let out_iter = rows_mut::<W, 2>(&mut d0[..s2])
-        .iter_mut()
-        .zip(rows_mut::<W, 2>(&mut d1[..s2]).iter_mut())
-        .zip(
-            rows_mut::<W, 2>(&mut d2[..s2])
-                .iter_mut()
-                .zip(rows_mut::<W, 2>(&mut d3[..s2]).iter_mut()),
-        );
+    // One packet per twiddle: the `tw` stream bounds the walk.
+    let in_iter = lockstep4(q.map(|q| rows::<W, 2>(q).iter()));
+    let out_iter = lockstep4(d.map(|d| rows_mut::<W, 2>(d).iter_mut()));
 
-    for ((((p0, p1), (p2, p3)), ((o0, o1), (o2, o3))), tw_p) in in_iter.zip(out_iter).zip(tw.iter())
-    {
+    for (([p0, p1, p2, p3], [o0, o1, o2, o3]), tw_p) in in_iter.zip(out_iter).zip(tw) {
         let [c1, s1, c2, s2v, c3, s3] = V::ld_tw(isa, tw_p);
         let (r0, i0) = V::ld_pkt(isa, p0);
         let (r1, i1) = V::ld_pkt(isa, p1);
@@ -112,7 +94,6 @@ fn stage_full_packed_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INVE
 
 /// Compact-ROM fallback: processes one half (`0..h` or `h..s`) computing `W^3` on the fly.
 #[cfg(feature = "compact-fft-rom")]
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_half_compact_aosoa<
     I: Isa,
@@ -122,36 +103,17 @@ fn stage_half_compact_aosoa<
     const INVERSE: bool,
 >(
     isa: I,
-    q0: &[f32],
-    q1: &[f32],
-    q2: &[f32],
-    q3: &[f32],
-    d0: &mut [f32],
-    d1: &mut [f32],
-    d2: &mut [f32],
-    d3: &mut [f32],
+    q: [&[f32]; 4],
+    d: [&mut [f32]; 4],
     s: usize,
     h: usize,
 ) {
-    let h2 = 2 * h;
-    let in_iter = rows::<W, 2>(&q0[..h2])
-        .iter()
-        .zip(rows::<W, 2>(&q1[..h2]).iter())
-        .zip(
-            rows::<W, 2>(&q2[..h2])
-                .iter()
-                .zip(rows::<W, 2>(&q3[..h2]).iter()),
-        );
-    let out_iter = rows_mut::<W, 2>(&mut d0[..h2])
-        .iter_mut()
-        .zip(rows_mut::<W, 2>(&mut d1[..h2]).iter_mut())
-        .zip(
-            rows_mut::<W, 2>(&mut d2[..h2])
-                .iter_mut()
-                .zip(rows_mut::<W, 2>(&mut d3[..h2]).iter_mut()),
-        );
+    // `h / W` packets (`2 * h` floats) per stream.
+    let in_iter = lockstep4(q.map(|q| rows::<W, 2>(q).iter()));
+    let out_iter = lockstep4(d.map(|d| rows_mut::<W, 2>(d).iter_mut()));
 
-    for (idx, (((p0, p1), (p2, p3)), ((o0, o1), (o2, o3)))) in in_iter.zip(out_iter).enumerate() {
+    for (idx, ([p0, p1, p2, p3], [o0, o1, o2, o3])) in in_iter.zip(out_iter).take(h / W).enumerate()
+    {
         let off = idx * W;
         let (c1, s1) = V::ld_w1(isa, s, if !SECOND_HALF { off } else { h + off });
         let (c2_base, s2_base) = V::ld_w1(isa, h, off);
@@ -177,58 +139,31 @@ fn stage_half_compact_aosoa<
 }
 
 /// One full block `k = 0..s` (`TW_R4_PKT`, or two compact-ROM halves).
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_block_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INVERSE: bool>(
     isa: I,
-    q0: &[f32],
-    q1: &[f32],
-    q2: &[f32],
-    q3: &[f32],
-    d0: &mut [f32],
-    d1: &mut [f32],
-    d2: &mut [f32],
-    d3: &mut [f32],
+    q: [&[f32]; 4],
+    d: [&mut [f32]; 4],
     s: usize,
     tw: &[V::Tw],
 ) {
     #[cfg(not(feature = "compact-fft-rom"))]
     {
         let _ = s;
-        stage_full_packed_aosoa::<I, V, W, INVERSE>(isa, q0, q1, q2, q3, d0, d1, d2, d3, tw);
+        stage_full_packed_aosoa::<I, V, W, INVERSE>(isa, q, d, tw);
     }
 
     #[cfg(feature = "compact-fft-rom")]
     {
         let _ = tw;
         let h = s / 2;
-        let (h2, s2) = (s, 2 * s);
-        stage_half_compact_aosoa::<I, V, W, false, INVERSE>(
-            isa,
-            &q0[..h2],
-            &q1[..h2],
-            &q2[..h2],
-            &q3[..h2],
-            &mut d0[..h2],
-            &mut d1[..h2],
-            &mut d2[..h2],
-            &mut d3[..h2],
-            s,
-            h,
-        );
-        stage_half_compact_aosoa::<I, V, W, true, INVERSE>(
-            isa,
-            &q0[h2..s2],
-            &q1[h2..s2],
-            &q2[h2..s2],
-            &q3[h2..s2],
-            &mut d0[h2..s2],
-            &mut d1[h2..s2],
-            &mut d2[h2..s2],
-            &mut d3[h2..s2],
-            s,
-            h,
-        );
+        // First half `[0, s)`, second half `[s, 2s)` of every stream; each half walks `h / W`
+        // packets, so the second half needs no upper bound.
+        let (Some((qa, qb)), Some((da, db))) = (split4(q, s), split4_mut(d, s)) else {
+            return;
+        };
+        stage_half_compact_aosoa::<I, V, W, false, INVERSE>(isa, qa, da, s, h);
+        stage_half_compact_aosoa::<I, V, W, true, INVERSE>(isa, qb, db, s, h);
     }
 }
 
@@ -242,19 +177,17 @@ fn stage_blocks_half_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INVE
     dst: &mut [f32],
     s: usize,
 ) {
-    let s2 = 2 * s;
+    let (Some(s2), Some(s8)) = (NonZero::new(2 * s), NonZero::new(8 * s)) else {
+        return;
+    };
     let tw = V::tw_pkts(s);
 
-    for (((r0_k, r1_k), (r2_k, r3_k)), d_k) in q0
-        .chunks_exact(s2)
-        .zip(q1.chunks_exact(s2))
-        .zip(q2.chunks_exact(s2).zip(q3.chunks_exact(s2)))
-        .zip(dst.chunks_exact_mut(4 * s2))
+    for ([r0_k, r1_k, r2_k, r3_k], d_k) in
+        lockstep4([q0, q1, q2, q3].map(|q| blocks(q, s2))).zip(blocks_mut(dst, s8))
     {
-        let (d0, rest) = d_k.split_at_mut(s2);
-        let (d1, rest) = rest.split_at_mut(s2);
-        let (d2, d3) = rest.split_at_mut(s2);
-        stage_block_aosoa::<I, V, W, INVERSE>(isa, r0_k, r1_k, r2_k, r3_k, d0, d1, d2, d3, s, tw);
+        if let Some(d) = parts_mut::<_, 4>(d_k, s2.get()) {
+            stage_block_aosoa::<I, V, W, INVERSE>(isa, [r0_k, r1_k, r2_k, r3_k], d, s, tw);
+        }
     }
 }
 
@@ -275,23 +208,22 @@ pub(super) fn stockham_r4_stage_aosoa<
     s: usize,
 ) {
     let q2 = m / 2;
-    let (q0, q1) = src_lo[..m].split_at(q2);
-    let (q2s, q3) = src_hi[..m].split_at(q2);
+    let (Some([q0, q1]), Some([q2s, q3])) = (parts::<_, 2>(src_lo, q2), parts::<_, 2>(src_hi, q2))
+    else {
+        return;
+    };
 
     if m == 4 * s {
-        let s2 = 2 * s;
-        let (d0, d1) = dst_lo[..m].split_at_mut(s2);
-        let (d2, d3) = dst_hi[..m].split_at_mut(s2);
+        // `2 * s == q2`: each destination plane splits into the two halves of the block.
+        let (Some([d0, d1]), Some([d2, d3])) =
+            (parts_mut::<_, 2>(dst_lo, q2), parts_mut::<_, 2>(dst_hi, q2))
+        else {
+            return;
+        };
         stage_block_aosoa::<I, V, W, INVERSE>(
             isa,
-            q0,
-            q1,
-            q2s,
-            q3,
-            d0,
-            d1,
-            d2,
-            d3,
+            [q0, q1, q2s, q3],
+            [d0, d1, d2, d3],
             s,
             V::tw_pkts(s),
         );
@@ -299,11 +231,24 @@ pub(super) fn stockham_r4_stage_aosoa<
     }
 
     let hq2 = q2 / 2;
-    let (q0_a, q0_b) = q0.split_at(hq2);
-    let (q1_a, q1_b) = q1.split_at(hq2);
-    let (q2_a, q2_b) = q2s.split_at(hq2);
-    let (q3_a, q3_b) = q3.split_at(hq2);
-    let (dst_lo, dst_hi) = (&mut dst_lo[..m], &mut dst_hi[..m]);
+    let (
+        Some([q0_a, q0_b]),
+        Some([q1_a, q1_b]),
+        Some([q2_a, q2_b]),
+        Some([q3_a, q3_b]),
+        Some(dst_lo),
+        Some(dst_hi),
+    ) = (
+        parts::<_, 2>(q0, hq2),
+        parts::<_, 2>(q1, hq2),
+        parts::<_, 2>(q2s, hq2),
+        parts::<_, 2>(q3, hq2),
+        dst_lo.get_mut(..m),
+        dst_hi.get_mut(..m),
+    )
+    else {
+        return;
+    };
 
     match (W, s) {
         (4, 4) => {

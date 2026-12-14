@@ -3,80 +3,31 @@
 
 //! Final AoSoA-`W` Stockham Radix-4 stage with fused split-complex `(out_re, out_im)` output.
 
-use super::super::vec::{AosoaVec, compute_w3, rows};
-use super::store_soa::{final_soa_small, store_r4_soa};
+use super::super::vec::{AosoaVec, compute_w3};
+use super::store_soa::{cells, final_soa_small, store_r4_soa};
 use crate::simd::prelude::*;
-
 #[cfg(not(feature = "compact-fft-rom"))]
-#[allow(clippy::too_many_arguments)]
+use crate::split::lockstep4;
+use crate::split::{parts, parts_mut};
+use crate::split::{split4, split4_mut};
+
+/// Packed-ROM final stage: one twiddle packet per cell.
+#[cfg(not(feature = "compact-fft-rom"))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn final_soa_packed<I: Isa, V: AosoaVec<I, W>, const W: usize, const INV: bool>(
     isa: I,
-    q0: &[f32],
-    q1: &[f32],
-    q2: &[f32],
-    q3: &[f32],
-    r0: &mut [f32],
-    r1: &mut [f32],
-    r2: &mut [f32],
-    r3: &mut [f32],
-    i0: &mut [f32],
-    i1: &mut [f32],
-    i2: &mut [f32],
-    i3: &mut [f32],
+    q: [&[f32]; 4],
+    r: [&mut [f32]; 4],
+    i: [&mut [f32]; 4],
     tw: &[V::Tw],
 ) {
-    let in_it = rows::<W, 2>(q0)
-        .iter()
-        .zip(rows::<W, 2>(q1))
-        .zip(rows::<W, 2>(q2).iter().zip(rows::<W, 2>(q3)));
-    let r_it = r0
-        .as_chunks_mut::<W>()
-        .0
-        .iter_mut()
-        .zip(r1.as_chunks_mut::<W>().0)
-        .zip(
-            r2.as_chunks_mut::<W>()
-                .0
-                .iter_mut()
-                .zip(r3.as_chunks_mut::<W>().0),
-        );
-    let i_it = i0
-        .as_chunks_mut::<W>()
-        .0
-        .iter_mut()
-        .zip(i1.as_chunks_mut::<W>().0)
-        .zip(
-            i2.as_chunks_mut::<W>()
-                .0
-                .iter_mut()
-                .zip(i3.as_chunks_mut::<W>().0),
-        );
-
-    for (((((p0, p1), (p2, p3)), ((or0, or1), (or2, or3))), ((oi0, oi1), (oi2, oi3))), tw_p) in
-        in_it.zip(r_it).zip(i_it).zip(tw.iter())
-    {
-        store_r4_soa::<I, V, W, INV>(
-            isa,
-            p0,
-            p1,
-            p2,
-            p3,
-            or0,
-            or1,
-            or2,
-            or3,
-            oi0,
-            oi1,
-            oi2,
-            oi3,
-            V::ld_tw(isa, tw_p),
-        );
+    for (cell, tw_p) in cells::<W>(q, r, i).zip(tw) {
+        store_r4_soa::<I, V, W, INV>(isa, cell, V::ld_tw(isa, tw_p));
     }
 }
 
+/// Compact-ROM final half (`0..h` or `h..s`), `W^1`/`W^2` loaded and `W^3` synthesised per cell.
 #[cfg(feature = "compact-fft-rom")]
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn final_soa_compact_half<
     I: Isa,
@@ -86,52 +37,13 @@ fn final_soa_compact_half<
     const INV: bool,
 >(
     isa: I,
-    q0: &[f32],
-    q1: &[f32],
-    q2: &[f32],
-    q3: &[f32],
-    r0: &mut [f32],
-    r1: &mut [f32],
-    r2: &mut [f32],
-    r3: &mut [f32],
-    i0: &mut [f32],
-    i1: &mut [f32],
-    i2: &mut [f32],
-    i3: &mut [f32],
+    q: [&[f32]; 4],
+    r: [&mut [f32]; 4],
+    i: [&mut [f32]; 4],
     s: usize,
     h: usize,
 ) {
-    let h2 = 2 * h;
-    let in_it = rows::<W, 2>(&q0[..h2])
-        .iter()
-        .zip(rows::<W, 2>(&q1[..h2]))
-        .zip(rows::<W, 2>(&q2[..h2]).iter().zip(rows::<W, 2>(&q3[..h2])));
-    let r_it = r0
-        .as_chunks_mut::<W>()
-        .0
-        .iter_mut()
-        .zip(r1.as_chunks_mut::<W>().0)
-        .zip(
-            r2.as_chunks_mut::<W>()
-                .0
-                .iter_mut()
-                .zip(r3.as_chunks_mut::<W>().0),
-        );
-    let i_it = i0
-        .as_chunks_mut::<W>()
-        .0
-        .iter_mut()
-        .zip(i1.as_chunks_mut::<W>().0)
-        .zip(
-            i2.as_chunks_mut::<W>()
-                .0
-                .iter_mut()
-                .zip(i3.as_chunks_mut::<W>().0),
-        );
-
-    for (idx, ((((p0, p1), (p2, p3)), ((or0, or1), (or2, or3))), ((oi0, oi1), (oi2, oi3)))) in
-        in_it.zip(r_it).zip(i_it).enumerate()
-    {
+    for (idx, cell) in cells::<W>(q, r, i).take(h / W).enumerate() {
         let off = idx * W;
         let (c1, s1) = V::ld_w1(isa, s, if !SECOND_HALF { off } else { h + off });
         let (c2b, s2b) = V::ld_w1(isa, h, off);
@@ -141,27 +53,12 @@ fn final_soa_compact_half<
             (-s2b, c2b)
         };
         let (c3, s3) = compute_w3!(c1, s1, c2, s2);
-        store_r4_soa::<I, V, W, INV>(
-            isa,
-            p0,
-            p1,
-            p2,
-            p3,
-            or0,
-            or1,
-            or2,
-            or3,
-            oi0,
-            oi1,
-            oi2,
-            oi3,
-            [c1, s1, c2, s2, c3, s3],
-        );
+        store_r4_soa::<I, V, W, INV>(isa, cell, [c1, s1, c2, s2, c3, s3]);
     }
 }
 
+/// Large-stage final half: `tw = [cos1, sin1, cos2, sin2]` streams of `W^1` and `W^2`.
 #[cfg(not(feature = "compact-fft-rom"))]
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn final_soa_w1_half<
     I: Isa,
@@ -171,67 +68,14 @@ fn final_soa_w1_half<
     const INV: bool,
 >(
     isa: I,
-    q0: &[f32],
-    q1: &[f32],
-    q2: &[f32],
-    q3: &[f32],
-    r0: &mut [f32],
-    r1: &mut [f32],
-    r2: &mut [f32],
-    r3: &mut [f32],
-    i0: &mut [f32],
-    i1: &mut [f32],
-    i2: &mut [f32],
-    i3: &mut [f32],
-    cos1: &[f32],
-    sin1: &[f32],
-    cos2: &[f32],
-    sin2: &[f32],
+    q: [&[f32]; 4],
+    r: [&mut [f32]; 4],
+    i: [&mut [f32]; 4],
+    tw: [&[f32]; 4],
     h: usize,
 ) {
-    let h2 = 2 * h;
-    let in_it = rows::<W, 2>(&q0[..h2])
-        .iter()
-        .zip(rows::<W, 2>(&q1[..h2]))
-        .zip(rows::<W, 2>(&q2[..h2]).iter().zip(rows::<W, 2>(&q3[..h2])));
-    let r_it = r0
-        .as_chunks_mut::<W>()
-        .0
-        .iter_mut()
-        .zip(r1.as_chunks_mut::<W>().0)
-        .zip(
-            r2.as_chunks_mut::<W>()
-                .0
-                .iter_mut()
-                .zip(r3.as_chunks_mut::<W>().0),
-        );
-    let i_it = i0
-        .as_chunks_mut::<W>()
-        .0
-        .iter_mut()
-        .zip(i1.as_chunks_mut::<W>().0)
-        .zip(
-            i2.as_chunks_mut::<W>()
-                .0
-                .iter_mut()
-                .zip(i3.as_chunks_mut::<W>().0),
-        );
-    let tw1 = cos1[..h]
-        .as_chunks::<W>()
-        .0
-        .iter()
-        .zip(sin1[..h].as_chunks::<W>().0);
-    let tw2 = cos2[..h]
-        .as_chunks::<W>()
-        .0
-        .iter()
-        .zip(sin2[..h].as_chunks::<W>().0);
-
-    for (
-        ((((p0, p1), (p2, p3)), ((or0, or1), (or2, or3))), ((oi0, oi1), (oi2, oi3))),
-        ((c1s, s1s), (c2s, s2s)),
-    ) in in_it.zip(r_it).zip(i_it).zip(tw1.zip(tw2))
-    {
+    let tw = lockstep4(tw.map(|t| t.as_chunks::<W>().0.iter()));
+    for (cell, [c1s, s1s, c2s, s2s]) in cells::<W>(q, r, i).zip(tw).take(h / W) {
         let (c1, s1) = (V::from_slice(isa, c1s), V::from_slice(isa, s1s));
         let (c2b, s2b) = (V::from_slice(isa, c2s), V::from_slice(isa, s2s));
         let (c2, s2) = if !SECOND_HALF {
@@ -240,28 +84,13 @@ fn final_soa_w1_half<
             (-s2b, c2b)
         };
         let (c3, s3) = compute_w3!(c1, s1, c2, s2);
-        store_r4_soa::<I, V, W, INV>(
-            isa,
-            p0,
-            p1,
-            p2,
-            p3,
-            or0,
-            or1,
-            or2,
-            or3,
-            oi0,
-            oi1,
-            oi2,
-            oi3,
-            [c1, s1, c2, s2, c3, s3],
-        );
+        store_r4_soa::<I, V, W, INV>(isa, cell, [c1, s1, c2, s2, c3, s3]);
     }
 }
 
 /// Final Stockham Radix-4 stage reading AoSoA-`W` `(src_lo, src_hi)` and writing split-complex
-/// `(out_re, out_im)` (`4 * 4 <= n <= 16384`).
-#[allow(clippy::too_many_arguments)]
+/// `(out_re, out_im)` (`4 * 4 <= n <= 16384`). Buffers shorter than `n` leave the output
+/// untouched (the plans reject them first).
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stockham_r4_final_soa_aosoa<
     I: Isa,
@@ -277,100 +106,48 @@ pub(crate) fn stockham_r4_final_soa_aosoa<
     n: usize,
 ) {
     let s = n >> 2;
-    let s2 = 2 * s;
-    let (q0, q1) = src_lo[..n].split_at(s2);
-    let (q2, q3) = src_hi[..n].split_at(s2);
-    let (r0, rest) = out_re[..n].split_at_mut(s);
-    let (r1, rest) = rest.split_at_mut(s);
-    let (r2, r3) = rest.split_at_mut(s);
-    let (i0, rest) = out_im[..n].split_at_mut(s);
-    let (i1, rest) = rest.split_at_mut(s);
-    let (i2, i3) = rest.split_at_mut(s);
+    let (Some([q0, q1]), Some([q2, q3]), Some(r), Some(i)) = (
+        parts::<_, 2>(src_lo, 2 * s),
+        parts::<_, 2>(src_hi, 2 * s),
+        parts_mut::<_, 4>(out_re, s),
+        parts_mut::<_, 4>(out_im, s),
+    ) else {
+        return;
+    };
+    let q = [q0, q1, q2, q3];
 
     if s == 4 || (s == 8 && W == 4) {
-        final_soa_small::<I, INV>(isa, q0, q1, q2, q3, r0, r1, r2, r3, i0, i1, i2, i3, s);
+        final_soa_small::<I, INV>(isa, q, r, i, s);
         return;
     }
 
+    let h = s >> 1;
     #[cfg(not(feature = "compact-fft-rom"))]
     if s <= 2048 {
-        final_soa_packed::<I, V, W, INV>(
-            isa,
-            q0,
-            q1,
-            q2,
-            q3,
-            r0,
-            r1,
-            r2,
-            r3,
-            i0,
-            i1,
-            i2,
-            i3,
-            V::tw_pkts(s),
-        );
+        final_soa_packed::<I, V, W, INV>(isa, q, r, i, V::tw_pkts(s));
     } else {
-        let h = s >> 1;
         let (cos1, sin1) = crate::tables::tw_w1_slices(s);
         let (cos2, sin2) = crate::tables::tw_w1_slices(h);
-        let (q0a, q0b) = q0.split_at(s);
-        let (q1a, q1b) = q1.split_at(s);
-        let (q2a, q2b) = q2.split_at(s);
-        let (q3a, q3b) = q3.split_at(s);
-        let (r0a, r0b) = r0.split_at_mut(h);
-        let (r1a, r1b) = r1.split_at_mut(h);
-        let (r2a, r2b) = r2.split_at_mut(h);
-        let (r3a, r3b) = r3.split_at_mut(h);
-        let (i0a, i0b) = i0.split_at_mut(h);
-        let (i1a, i1b) = i1.split_at_mut(h);
-        let (i2a, i2b) = i2.split_at_mut(h);
-        let (i3a, i3b) = i3.split_at_mut(h);
-        final_soa_w1_half::<I, V, W, false, INV>(
-            isa, q0a, q1a, q2a, q3a, r0a, r1a, r2a, r3a, i0a, i1a, i2a, i3a, cos1, sin1, cos2,
-            sin2, h,
-        );
-        final_soa_w1_half::<I, V, W, true, INV>(
-            isa,
-            q0b,
-            q1b,
-            q2b,
-            q3b,
-            r0b,
-            r1b,
-            r2b,
-            r3b,
-            i0b,
-            i1b,
-            i2b,
-            i3b,
-            &cos1[h..],
-            &sin1[h..],
-            cos2,
-            sin2,
-            h,
-        );
+        let (Some((qa, qb)), Some((ra, rb)), Some((ia, ib)), Some((c1a, c1b)), Some((s1a, s1b))) = (
+            split4(q, s),
+            split4_mut(r, h),
+            split4_mut(i, h),
+            cos1.split_at_checked(h),
+            sin1.split_at_checked(h),
+        ) else {
+            return;
+        };
+        final_soa_w1_half::<I, V, W, false, INV>(isa, qa, ra, ia, [c1a, s1a, cos2, sin2], h);
+        final_soa_w1_half::<I, V, W, true, INV>(isa, qb, rb, ib, [c1b, s1b, cos2, sin2], h);
     }
     #[cfg(feature = "compact-fft-rom")]
     {
-        let h = s >> 1;
-        let (q0a, q0b) = q0.split_at(s);
-        let (q1a, q1b) = q1.split_at(s);
-        let (q2a, q2b) = q2.split_at(s);
-        let (q3a, q3b) = q3.split_at(s);
-        let (r0a, r0b) = r0.split_at_mut(h);
-        let (r1a, r1b) = r1.split_at_mut(h);
-        let (r2a, r2b) = r2.split_at_mut(h);
-        let (r3a, r3b) = r3.split_at_mut(h);
-        let (i0a, i0b) = i0.split_at_mut(h);
-        let (i1a, i1b) = i1.split_at_mut(h);
-        let (i2a, i2b) = i2.split_at_mut(h);
-        let (i3a, i3b) = i3.split_at_mut(h);
-        final_soa_compact_half::<I, V, W, false, INV>(
-            isa, q0a, q1a, q2a, q3a, r0a, r1a, r2a, r3a, i0a, i1a, i2a, i3a, s, h,
-        );
-        final_soa_compact_half::<I, V, W, true, INV>(
-            isa, q0b, q1b, q2b, q3b, r0b, r1b, r2b, r3b, i0b, i1b, i2b, i3b, s, h,
-        );
+        let (Some((qa, qb)), Some((ra, rb)), Some((ia, ib))) =
+            (split4(q, s), split4_mut(r, h), split4_mut(i, h))
+        else {
+            return;
+        };
+        final_soa_compact_half::<I, V, W, false, INV>(isa, qa, ra, ia, s, h);
+        final_soa_compact_half::<I, V, W, true, INV>(isa, qb, rb, ib, s, h);
     }
 }

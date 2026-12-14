@@ -7,23 +7,35 @@
 use super::super::lane4::{tw_s4, tw_s8};
 use super::super::vec::{AosoaVec, Pkt, r4_bfly, rows};
 use crate::simd::prelude::*;
+use crate::split::lockstep4;
 
-#[allow(clippy::too_many_arguments)]
+/// AoSoA-`W` cells of one final-stage butterfly: four input packets and the four `re` / `im`
+/// output lanes.
+pub(super) type Cell<'a, const W: usize> = (
+    [&'a Pkt<W>; 4],
+    [&'a mut [f32; W]; 4],
+    [&'a mut [f32; W]; 4],
+);
+
+/// Walks the four input streams `q` and the output quarters `r` / `i` cell by cell; the shortest
+/// stream ends the walk.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn cells<'a, const W: usize>(
+    q: [&'a [f32]; 4],
+    r: [&'a mut [f32]; 4],
+    i: [&'a mut [f32]; 4],
+) -> impl Iterator<Item = Cell<'a, W>> {
+    lockstep4(q.map(|x| rows::<W, 2>(x).iter()))
+        .zip(lockstep4(r.map(|x| x.as_chunks_mut::<W>().0.iter_mut())))
+        .zip(lockstep4(i.map(|x| x.as_chunks_mut::<W>().0.iter_mut())))
+        .map(|((q, r), i)| (q, r, i))
+}
+
+/// Radix-4 butterfly of one [`Cell`] with twiddles `[c1, s1, c2, s2, c3, s3]`, stored split-complex.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn store_r4_soa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INV: bool>(
     isa: I,
-    p0: &Pkt<W>,
-    p1: &Pkt<W>,
-    p2: &Pkt<W>,
-    p3: &Pkt<W>,
-    or0: &mut [f32; W],
-    or1: &mut [f32; W],
-    or2: &mut [f32; W],
-    or3: &mut [f32; W],
-    oi0: &mut [f32; W],
-    oi1: &mut [f32; W],
-    oi2: &mut [f32; W],
-    oi3: &mut [f32; W],
+    ([p0, p1, p2, p3], [or0, or1, or2, or3], [oi0, oi1, oi2, oi3]): Cell<'_, W>,
     tw: [V; 6],
 ) {
     let [c1, s1, c2, s2v, c3, s3] = tw;
@@ -44,60 +56,31 @@ pub(super) fn store_r4_soa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INV:
     y3i.store_slice(oi3);
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Final AoSoA-4 stage for `s in {4, 8}`: one cell per twiddle packet.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn final_soa_small<I: Isa, const INV: bool>(
     isa: I,
-    q0: &[f32],
-    q1: &[f32],
-    q2: &[f32],
-    q3: &[f32],
-    r0: &mut [f32],
-    r1: &mut [f32],
-    r2: &mut [f32],
-    r3: &mut [f32],
-    i0: &mut [f32],
-    i1: &mut [f32],
-    i2: &mut [f32],
-    i3: &mut [f32],
+    q: [&[f32]; 4],
+    r: [&mut [f32]; 4],
+    i: [&mut [f32]; 4],
     s: usize,
 ) {
     if s == 4 {
-        store_r4_soa::<I, I::F32x4, 4, INV>(
-            isa,
-            &rows::<4, 2>(q0)[0],
-            &rows::<4, 2>(q1)[0],
-            &rows::<4, 2>(q2)[0],
-            &rows::<4, 2>(q3)[0],
-            &mut r0.as_chunks_mut::<4>().0[0],
-            &mut r1.as_chunks_mut::<4>().0[0],
-            &mut r2.as_chunks_mut::<4>().0[0],
-            &mut r3.as_chunks_mut::<4>().0[0],
-            &mut i0.as_chunks_mut::<4>().0[0],
-            &mut i1.as_chunks_mut::<4>().0[0],
-            &mut i2.as_chunks_mut::<4>().0[0],
-            &mut i3.as_chunks_mut::<4>().0[0],
-            tw_s4(isa),
-        );
-        return;
+        store_cells::<I, INV>(isa, q, r, i, [tw_s4(isa)]);
+    } else {
+        store_cells::<I, INV>(isa, q, r, i, tw_s8(isa));
     }
+}
 
-    for (idx, tw) in tw_s8(isa).into_iter().enumerate() {
-        store_r4_soa::<I, I::F32x4, 4, INV>(
-            isa,
-            &rows::<4, 2>(q0)[idx],
-            &rows::<4, 2>(q1)[idx],
-            &rows::<4, 2>(q2)[idx],
-            &rows::<4, 2>(q3)[idx],
-            &mut r0.as_chunks_mut::<4>().0[idx],
-            &mut r1.as_chunks_mut::<4>().0[idx],
-            &mut r2.as_chunks_mut::<4>().0[idx],
-            &mut r3.as_chunks_mut::<4>().0[idx],
-            &mut i0.as_chunks_mut::<4>().0[idx],
-            &mut i1.as_chunks_mut::<4>().0[idx],
-            &mut i2.as_chunks_mut::<4>().0[idx],
-            &mut i3.as_chunks_mut::<4>().0[idx],
-            tw,
-        );
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn store_cells<I: Isa, const INV: bool>(
+    isa: I,
+    q: [&[f32]; 4],
+    r: [&mut [f32]; 4],
+    i: [&mut [f32]; 4],
+    tws: impl IntoIterator<Item = [I::F32x4; 6]>,
+) {
+    for (tw, cell) in tws.into_iter().zip(cells::<4>(q, r, i)) {
+        store_r4_soa::<I, I::F32x4, 4, INV>(isa, cell, tw);
     }
 }
