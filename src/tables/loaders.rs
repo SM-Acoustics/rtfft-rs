@@ -29,19 +29,25 @@ pub(crate) fn tw_r4_pkts(stage_s: usize) -> &'static [[f32; 24]] {
 }
 
 /// Scalar first-quadrant `(cos, sin)` lookup for `W_{4*stage_s}^k` (`k < stage_s`).
+///
+/// Reads the per-stage ROM row; a `(stage_s, k)` outside the ROM evaluates the same twiddle with
+/// the two-table generator instead of indexing out of bounds.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn twiddle_w1_scalar(stage_s: usize, k: usize) -> (f32, f32) {
     #[cfg(not(feature = "compact-fft-rom"))]
-    {
-        let idx = (stage_s - 4) + k;
-        (TW_W1_COS.0[idx], TW_W1_SIN.0[idx])
-    }
+    let rom = stage_s.checked_sub(4).and_then(|off| {
+        let idx = off.checked_add(k)?;
+        Some((*TW_W1_COS.0.get(idx)?, *TW_W1_SIN.0.get(idx)?))
+    });
     #[cfg(feature = "compact-fft-rom")]
-    {
-        let stride = TW_QUARTER / stage_s;
-        let idx = k * stride;
-        (TW_COS_Q[idx], TW_COS_Q[TW_QUARTER - idx])
-    }
+    let rom = TW_QUARTER.checked_div(stage_s).and_then(|stride| {
+        let idx = k.checked_mul(stride)?;
+        Some((
+            *TW_COS_Q.get(idx)?,
+            *TW_COS_Q.get(TW_QUARTER.checked_sub(idx)?)?,
+        ))
+    });
+    rom.unwrap_or_else(|| crate::two_table::twiddle_pow2_f32(stage_s << 2, k))
 }
 
 /// Loads `I::F32::LANES` consecutive first-quadrant `(cos, sin)` twiddles for `W_{4*stage_s}^k`

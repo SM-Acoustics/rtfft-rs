@@ -5,6 +5,7 @@
 //! and fused `pass0 -> AoSoA-W` kernels for `f64_fft`.
 
 use crate::simd::prelude::*;
+use crate::split::{lockstep4, lockstep8, parts};
 use crate::two_table::FRAC_1_SQRT_2_F64;
 #[cfg(feature = "compact-fft-rom")]
 use crate::two_table::twiddle_pow2_f64;
@@ -133,26 +134,17 @@ pub(super) fn pass0_r4_to_aosoa_f64<const W: usize, const INV: bool>(
 ) {
     let q = n >> 2;
     let half_q = q >> 1;
-    let (r0, rest) = in_re[..n].split_at(q);
-    let (r1, rest) = rest.split_at(q);
-    let (r2, r3) = rest.split_at(q);
-    let (i0, rest) = in_im[..n].split_at(q);
-    let (i1, rest) = rest.split_at(q);
-    let (i2, i3) = rest.split_at(q);
-
-    for half in 0..2 {
-        let off = half * half_q;
-        let dst = if half == 0 {
-            &mut dst_lo[..n]
-        } else {
-            &mut dst_hi[..n]
-        };
-        let (chunks, _) = dst.as_chunks_mut::<8>();
-        for (p_rel, out) in chunks.iter_mut().take(half_q).enumerate() {
-            let p = off + p_rel;
+    let (Some(xr), Some(xi)) = (parts::<_, 4>(in_re, q), parts::<_, 4>(in_im, q)) else {
+        return;
+    };
+    for (off, dst) in [(0, dst_lo), (half_q, dst_hi)] {
+        let src = lockstep4(xr.map(|p| p.iter().skip(off)))
+            .zip(lockstep4(xi.map(|p| p.iter().skip(off))));
+        let dst = dst.as_chunks_mut::<8>().0.iter_mut().take(half_q);
+        for (([r0, r1, r2, r3], [i0, i1, i2, i3]), out) in src.zip(dst) {
             let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = dft4_f64::<INV>(
-                [r0[p] * scale, r1[p] * scale, r2[p] * scale, r3[p] * scale],
-                [i0[p] * scale, i1[p] * scale, i2[p] * scale, i3[p] * scale],
+                [r0 * scale, r1 * scale, r2 * scale, r3 * scale],
+                [i0 * scale, i1 * scale, i2 * scale, i3 * scale],
             );
             write_r4_aosoa::<W>(out, [y0r, y1r, y2r, y3r], [y0i, y1i, y2i, y3i]);
         }
@@ -172,39 +164,20 @@ pub(super) fn pass0_r8_to_aosoa_f64<const W: usize, const INV: bool>(
     let q = n >> 3;
     let half_q = q >> 1;
     let c = FRAC_1_SQRT_2_F64;
-    let (r0, rest) = in_re[..n].split_at(q);
-    let (r1, rest) = rest.split_at(q);
-    let (r2, rest) = rest.split_at(q);
-    let (r3, rest) = rest.split_at(q);
-    let (r4, rest) = rest.split_at(q);
-    let (r5, rest) = rest.split_at(q);
-    let (r6, r7) = rest.split_at(q);
-    let (i0, rest) = in_im[..n].split_at(q);
-    let (i1, rest) = rest.split_at(q);
-    let (i2, rest) = rest.split_at(q);
-    let (i3, rest) = rest.split_at(q);
-    let (i4, rest) = rest.split_at(q);
-    let (i5, rest) = rest.split_at(q);
-    let (i6, i7) = rest.split_at(q);
-
-    for half in 0..2 {
-        let off = half * half_q;
-        let dst = if half == 0 {
-            &mut dst_lo[..n]
-        } else {
-            &mut dst_hi[..n]
-        };
-        let (chunks, _) = dst.as_chunks_mut::<16>();
-        for (p_rel, out) in chunks.iter_mut().take(half_q).enumerate() {
-            let p = off + p_rel;
-            let (e0r, e0i, e1r, e1i, e2r, e2i, e3r, e3i) = dft4_f64::<INV>(
-                [r0[p] * scale, r2[p] * scale, r4[p] * scale, r6[p] * scale],
-                [i0[p] * scale, i2[p] * scale, i4[p] * scale, i6[p] * scale],
-            );
-            let (o0r, o0i, o1r, o1i, o2r, o2i, o3r, o3i) = dft4_f64::<INV>(
-                [r1[p] * scale, r3[p] * scale, r5[p] * scale, r7[p] * scale],
-                [i1[p] * scale, i3[p] * scale, i5[p] * scale, i7[p] * scale],
-            );
+    let (Some(xr), Some(xi)) = (parts::<_, 8>(in_re, q), parts::<_, 8>(in_im, q)) else {
+        return;
+    };
+    for (off, dst) in [(0, dst_lo), (half_q, dst_hi)] {
+        let src = lockstep8(xr.map(|p| p.iter().skip(off)))
+            .zip(lockstep8(xi.map(|p| p.iter().skip(off))));
+        let dst = dst.as_chunks_mut::<16>().0.iter_mut().take(half_q);
+        for ((r, i), out) in src.zip(dst) {
+            let [r0, r1, r2, r3, r4, r5, r6, r7] = r.map(|x| x * scale);
+            let [i0, i1, i2, i3, i4, i5, i6, i7] = i.map(|x| x * scale);
+            let (e0r, e0i, e1r, e1i, e2r, e2i, e3r, e3i) =
+                dft4_f64::<INV>([r0, r2, r4, r6], [i0, i2, i4, i6]);
+            let (o0r, o0i, o1r, o1i, o2r, o2i, o3r, o3i) =
+                dft4_f64::<INV>([r1, r3, r5, r7], [i1, i3, i5, i7]);
             let (t1r, t1i, t2r, t2i, t3r, t3i) = if INV {
                 (
                     (o1r - o1i) * c,
