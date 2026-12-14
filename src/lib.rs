@@ -70,6 +70,8 @@ pub mod q31;
 pub mod rt_fft;
 #[cfg(any(feature = "f32", feature = "f64"))]
 mod simd;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod split;
 #[cfg(feature = "f32")]
 mod tables;
 #[cfg(any(feature = "f32", feature = "f64"))]

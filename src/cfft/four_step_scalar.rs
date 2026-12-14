@@ -4,13 +4,16 @@
 //! Shared Bailey Four-Step scalar numeric trait, aliasing-free `Step1Io`, and scalar
 //! single-transpose Step 1+2 kernel (`I_{n2} ⊗ DFT_{n1}` + fused twiddles).
 
-use crate::simd::prelude::*;
+use crate::split::{
+    blocks, blocks_mut, column, column_mut, lockstep4, lockstep8, parts, parts_mut, zip4, zip4_mut,
+};
 #[cfg(feature = "f32")]
 use crate::tables::{FRAC_1_SQRT_2_F32, twiddle_w1_scalar};
 #[cfg(feature = "f32")]
 use crate::two_table::twiddle_pow2_f32;
 #[cfg(feature = "f64")]
 use crate::two_table::{FRAC_1_SQRT_2_F64, twiddle_pow2_f64};
+use core::num::NonZero;
 use core::ops::{Add, Mul, Sub};
 
 /// Scalar numeric operations shared by `f32` and `f64` Four-Step Step 1 kernels.
@@ -109,70 +112,65 @@ pub(crate) enum Step1Io<'a, F> {
     },
 }
 
-impl<F: FourStepFloat> Step1Io<'_, F> {
+impl<F> Step1Io<'_, F> {
+    /// The planes Step 1 reads (`n1 x n2`, row-major).
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(crate) fn ld<I: Isa, V: FloatVec<I, Elem = F>>(
-        &self,
-        isa: I,
-        off: usize,
-        w: usize,
-    ) -> (V, V) {
+    pub(crate) fn src(&self) -> (&[F], &[F]) {
         match self {
-            Self::OutOfPlace { in_re, in_im, .. } => (
-                V::from_slice(isa, &in_re[off..off + w]),
-                V::from_slice(isa, &in_im[off..off + w]),
-            ),
-            Self::InPlace { re, im } => (
-                V::from_slice(isa, &re[off..off + w]),
-                V::from_slice(isa, &im[off..off + w]),
-            ),
+            Self::OutOfPlace { in_re, in_im, .. } => (in_re, in_im),
+            Self::InPlace { re, im } => (re, im),
         }
     }
 
+    /// The planes Step 1 writes (`n1 x n2`, row-major).
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(crate) fn st<I: Isa, V: FloatVec<I, Elem = F>>(
-        &mut self,
-        off: usize,
-        w: usize,
-        vr: V,
-        vi: V,
-    ) {
+    pub(crate) fn dst(&mut self) -> (&mut [F], &mut [F]) {
         match self {
-            Self::OutOfPlace { out_re, out_im, .. } => {
-                vr.store_slice(&mut out_re[off..off + w]);
-                vi.store_slice(&mut out_im[off..off + w]);
-            }
-            Self::InPlace { re, im } => {
-                vr.store_slice(&mut re[off..off + w]);
-                vi.store_slice(&mut im[off..off + w]);
-            }
-        }
-    }
-
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn ld1(&self, off: usize) -> (F, F) {
-        match self {
-            Self::OutOfPlace { in_re, in_im, .. } => (in_re[off], in_im[off]),
-            Self::InPlace { re, im } => (re[off], im[off]),
-        }
-    }
-
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    fn st1(&mut self, off: usize, vr: F, vi: F) {
-        match self {
-            Self::OutOfPlace { out_re, out_im, .. } => {
-                out_re[off] = vr;
-                out_im[off] = vi;
-            }
-            Self::InPlace { re, im } => {
-                re[off] = vr;
-                im[off] = vi;
-            }
+            Self::OutOfPlace { out_re, out_im, .. } => (out_re, out_im),
+            Self::InPlace { re, im } => (re, im),
         }
     }
 }
 
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn dft4<F: FourStepFloat, const INV: bool>(xr: [F; 4], xi: [F; 4]) -> ([F; 4], [F; 4]) {
+    let (a0r, a0i) = (xr[0] + xr[2], xi[0] + xi[2]);
+    let (a1r, a1i) = (xr[0] - xr[2], xi[0] - xi[2]);
+    let (a2r, a2i) = (xr[1] + xr[3], xi[1] + xi[3]);
+    let (a3r, a3i) = (xr[1] - xr[3], xi[1] - xi[3]);
+    if INV {
+        (
+            [a0r + a2r, a1r - a3i, a0r - a2r, a1r + a3i],
+            [a0i + a2i, a1i + a3r, a0i - a2i, a1i - a3r],
+        )
+    } else {
+        (
+            [a0r + a2r, a1r + a3i, a0r - a2r, a1r - a3i],
+            [a0i + a2i, a1i - a3r, a0i - a2i, a1i + a3r],
+        )
+    }
+}
+
+/// Radix-4 butterfly of Stockham stage `s`, twiddle index `k`: `x[0] + W^k x[1] ..`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn stage_bfly<F: FourStepFloat, const INV: bool>(
+    s: usize,
+    k: usize,
+    xr: [F; 4],
+    xi: [F; 4],
+) -> ([F; 4], [F; 4]) {
+    let ((c1, s1), (c2, s2), (c3, s3)) = F::tw_stage(s, k);
+    let (a1r, a1i) = F::cmul_dir::<INV>(xr[1], xi[1], c1, s1);
+    let (a2r, a2i) = F::cmul_dir::<INV>(xr[2], xi[2], c2, s2);
+    let (a3r, a3i) = F::cmul_dir::<INV>(xr[3], xi[3], c3, s3);
+    dft4::<F, INV>([xr[0], a1r, a2r, a3r], [xi[0], a1i, a2i, a3i])
+}
+
 /// Pure scalar single-transpose Step 1+2 (`I_{n2} ⊗ DFT_{n1}` + fused twiddles) for `f32`/`f64`.
+///
+/// Column `c` of the `n1 x n2` input is walked with stride `n2` (no per-load index), transformed
+/// in `buf` by Stockham radix-4 (radix-8 first pass when `log2 n1` is odd) and written back to
+/// column `c` of the output with the `W_N^{r c}` twiddles fused into the last stage.
 pub(crate) fn four_step_step1_scalar<F: FourStepFloat, const INV: bool>(
     io: &mut Step1Io<'_, F>,
     buf_re: &mut [F],
@@ -181,31 +179,17 @@ pub(crate) fn four_step_step1_scalar<F: FourStepFloat, const INV: bool>(
     n2: usize,
 ) {
     let n = n1 * n2;
-    let (a_re, b_re) = buf_re[..2 * n1].split_at_mut(n1);
-    let (a_im, b_im) = buf_im[..2 * n1].split_at_mut(n1);
+    let Some(stride) = NonZero::new(n2) else {
+        return;
+    };
+    let (Some([a_re, b_re]), Some([a_im, b_im])) =
+        (parts_mut::<_, 2>(buf_re, n1), parts_mut::<_, 2>(buf_im, n1))
+    else {
+        return;
+    };
     let scale = if INV { F::scale_inv(n1) } else { F::ONE };
     let first_is_r8 = (n1.trailing_zeros() & 1) == 1;
-    let dft4 = |xr: [F; 4], xi: [F; 4]| -> ([F; 4], [F; 4]) {
-        let (a0r, a0i) = (xr[0] + xr[2], xi[0] + xi[2]);
-        let (a1r, a1i) = (xr[0] - xr[2], xi[0] - xi[2]);
-        let (a2r, a2i) = (xr[1] + xr[3], xi[1] + xi[3]);
-        let (a3r, a3i) = (xr[1] - xr[3], xi[1] - xi[3]);
-        if INV {
-            (
-                [a0r + a2r, a1r - a3i, a0r - a2r, a1r + a3i],
-                [a0i + a2i, a1i + a3r, a0i - a2i, a1i - a3r],
-            )
-        } else {
-            (
-                [a0r + a2r, a1r + a3i, a0r - a2r, a1r - a3i],
-                [a0i + a2i, a1i - a3r, a0i - a2i, a1i + a3r],
-            )
-        }
-    };
-    let ld_s = |io: &Step1Io<'_, F>, off: usize| -> (F, F) {
-        let (r, i) = io.ld1(off);
-        if INV { (r * scale, i * scale) } else { (r, i) }
-    };
+    let q = n1 >> 2;
 
     for c in 0..n2 {
         let (mut cur_re, mut cur_im, mut nxt_re, mut nxt_im): (
@@ -213,109 +197,197 @@ pub(crate) fn four_step_step1_scalar<F: FourStepFloat, const INV: bool>(
             &mut [F],
             &mut [F],
             &mut [F],
-        ) = (a_re, a_im, b_re, b_im);
-        if !first_is_r8 {
-            let q = n1 >> 2;
-            for p in 0..q {
-                let (x0r, x0i) = ld_s(io, p * n2 + c);
-                let (x1r, x1i) = ld_s(io, (p + q) * n2 + c);
-                let (x2r, x2i) = ld_s(io, (p + 2 * q) * n2 + c);
-                let (x3r, x3i) = ld_s(io, (p + 3 * q) * n2 + c);
-                let (yr, yi) = dft4([x0r, x1r, x2r, x3r], [x0i, x1i, x2i, x3i]);
-                for k in 0..4 {
-                    cur_re[p * 4 + k] = yr[k];
-                    cur_im[p * 4 + k] = yi[k];
-                }
-            }
+        ) = (&mut *a_re, &mut *a_im, &mut *b_re, &mut *b_im);
+        let (src_re, src_im) = io.src();
+        if first_is_r8 {
+            pass0_r8_col::<F, INV>(src_re, src_im, cur_re, cur_im, n1 >> 3, c, stride, scale);
         } else {
-            let q = n1 >> 3;
-            let sq = F::SQRT1_2;
-            for p in 0..q {
-                let b = p * n2 + c;
-                let s1 = q * n2;
-                let (x0r, x0i) = ld_s(io, b);
-                let (x1r, x1i) = ld_s(io, b + s1);
-                let (x2r, x2i) = ld_s(io, b + 2 * s1);
-                let (x3r, x3i) = ld_s(io, b + 3 * s1);
-                let (x4r, x4i) = ld_s(io, b + 4 * s1);
-                let (x5r, x5i) = ld_s(io, b + 5 * s1);
-                let (x6r, x6i) = ld_s(io, b + 6 * s1);
-                let (x7r, x7i) = ld_s(io, b + 7 * s1);
-                let (er, ei) = dft4([x0r, x2r, x4r, x6r], [x0i, x2i, x4i, x6i]);
-                let (or, oi) = dft4([x1r, x3r, x5r, x7r], [x1i, x3i, x5i, x7i]);
-                let (t1r, t1i, t2r, t2i, t3r, t3i) = if INV {
-                    (
-                        (or[1] - oi[1]) * sq,
-                        (or[1] + oi[1]) * sq,
-                        F::ZERO - oi[2],
-                        or[2],
-                        F::ZERO - (or[3] + oi[3]) * sq,
-                        (or[3] - oi[3]) * sq,
-                    )
-                } else {
-                    (
-                        (or[1] + oi[1]) * sq,
-                        (oi[1] - or[1]) * sq,
-                        oi[2],
-                        F::ZERO - or[2],
-                        (oi[3] - or[3]) * sq,
-                        F::ZERO - (or[3] + oi[3]) * sq,
-                    )
-                };
-                let o = p * 8;
-                cur_re[o] = er[0] + or[0];
-                cur_im[o] = ei[0] + oi[0];
-                cur_re[o + 1] = er[1] + t1r;
-                cur_im[o + 1] = ei[1] + t1i;
-                cur_re[o + 2] = er[2] + t2r;
-                cur_im[o + 2] = ei[2] + t2i;
-                cur_re[o + 3] = er[3] + t3r;
-                cur_im[o + 3] = ei[3] + t3i;
-                cur_re[o + 4] = er[0] - or[0];
-                cur_im[o + 4] = ei[0] - oi[0];
-                cur_re[o + 5] = er[1] - t1r;
-                cur_im[o + 5] = ei[1] - t1i;
-                cur_re[o + 6] = er[2] - t2r;
-                cur_im[o + 6] = ei[2] - t2i;
-                cur_re[o + 7] = er[3] - t3r;
-                cur_im[o + 7] = ei[3] - t3i;
-            }
+            pass0_r4_col::<F, INV>(src_re, src_im, cur_re, cur_im, q, c, stride, scale);
         }
         let mut s = if first_is_r8 { 8 } else { 4 };
-        let q = n1 >> 2;
-        while s < n1 {
-            let blocks = q / s;
-            let span = s << 2;
-            let is_last = span == n1;
-            for p in 0..blocks {
-                for k in 0..s {
-                    let ((c1, s1), (c2, s2), (c3, s3)) = F::tw_stage(s, k);
-                    let ib = p * s + k;
-                    let (a1r, a1i) = F::cmul_dir::<INV>(cur_re[ib + q], cur_im[ib + q], c1, s1);
-                    let (a2r, a2i) =
-                        F::cmul_dir::<INV>(cur_re[ib + 2 * q], cur_im[ib + 2 * q], c2, s2);
-                    let (a3r, a3i) =
-                        F::cmul_dir::<INV>(cur_re[ib + 3 * q], cur_im[ib + 3 * q], c3, s3);
-                    let (yr, yi) = dft4([cur_re[ib], a1r, a2r, a3r], [cur_im[ib], a1i, a2i, a3i]);
-                    let ob = p * span + k;
-                    if !is_last {
-                        for qi in 0..4 {
-                            nxt_re[ob + qi * s] = yr[qi];
-                            nxt_im[ob + qi * s] = yi[qi];
-                        }
-                    } else {
-                        for qi in 0..4 {
-                            let row = ob + qi * s;
-                            let (wc, ws) = F::tw_pow2(n, row * c);
-                            let (zr, zi) = F::cmul_dir::<INV>(yr[qi], yi[qi], wc, ws);
-                            io.st1(row * n2 + c, zr, zi);
-                        }
-                    }
-                }
-            }
+        while s < q {
+            stage_r4_buf::<F, INV>(cur_re, cur_im, nxt_re, nxt_im, q, s);
             core::mem::swap(&mut cur_re, &mut nxt_re);
             core::mem::swap(&mut cur_im, &mut nxt_im);
             s <<= 2;
+        }
+        if s == q {
+            let (dst_re, dst_im) = io.dst();
+            final_r4_col::<F, INV>(cur_re, cur_im, dst_re, dst_im, n, s, c, stride);
+        }
+    }
+}
+
+/// First radix-4 pass of column `c`: quarter `k` is rows `k q .. (k + 1) q`.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn pass0_r4_col<F: FourStepFloat, const INV: bool>(
+    src_re: &[F],
+    src_im: &[F],
+    dst_re: &mut [F],
+    dst_im: &mut [F],
+    q: usize,
+    c: usize,
+    stride: NonZero<usize>,
+    scale: F,
+) {
+    let rows = q * stride.get();
+    let (Some(xr), Some(xi)) = (parts::<_, 4>(src_re, rows), parts::<_, 4>(src_im, rows)) else {
+        return;
+    };
+    let ld = |x: &F| if INV { *x * scale } else { *x };
+    let src = lockstep4(xr.map(|p| column(p, c, stride)))
+        .zip(lockstep4(xi.map(|p| column(p, c, stride))));
+    let dst = dst_re
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(dst_im.as_chunks_mut::<4>().0);
+    for ((xr, xi), (dr, di)) in src.zip(dst) {
+        (*dr, *di) = dft4::<F, INV>(xr.map(ld), xi.map(ld));
+    }
+}
+
+/// First radix-8 pass of column `c`: eighth `k` is rows `k q .. (k + 1) q`.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn pass0_r8_col<F: FourStepFloat, const INV: bool>(
+    src_re: &[F],
+    src_im: &[F],
+    dst_re: &mut [F],
+    dst_im: &mut [F],
+    q: usize,
+    c: usize,
+    stride: NonZero<usize>,
+    scale: F,
+) {
+    let rows = q * stride.get();
+    let (Some(xr), Some(xi)) = (parts::<_, 8>(src_re, rows), parts::<_, 8>(src_im, rows)) else {
+        return;
+    };
+    let ld = |x: &F| if INV { *x * scale } else { *x };
+    let sq = F::SQRT1_2;
+    let src = lockstep8(xr.map(|p| column(p, c, stride)))
+        .zip(lockstep8(xi.map(|p| column(p, c, stride))));
+    let dst = dst_re
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(dst_im.as_chunks_mut::<8>().0);
+    for ((xr, xi), (dr, di)) in src.zip(dst) {
+        let (x, y) = (xr.map(ld), xi.map(ld));
+        let (er, ei) = dft4::<F, INV>([x[0], x[2], x[4], x[6]], [y[0], y[2], y[4], y[6]]);
+        let (or, oi) = dft4::<F, INV>([x[1], x[3], x[5], x[7]], [y[1], y[3], y[5], y[7]]);
+        let (t1r, t1i, t2r, t2i, t3r, t3i) = if INV {
+            (
+                (or[1] - oi[1]) * sq,
+                (or[1] + oi[1]) * sq,
+                F::ZERO - oi[2],
+                or[2],
+                F::ZERO - (or[3] + oi[3]) * sq,
+                (or[3] - oi[3]) * sq,
+            )
+        } else {
+            (
+                (or[1] + oi[1]) * sq,
+                (oi[1] - or[1]) * sq,
+                oi[2],
+                F::ZERO - or[2],
+                (oi[3] - or[3]) * sq,
+                F::ZERO - (or[3] + oi[3]) * sq,
+            )
+        };
+        *dr = [
+            er[0] + or[0],
+            er[1] + t1r,
+            er[2] + t2r,
+            er[3] + t3r,
+            er[0] - or[0],
+            er[1] - t1r,
+            er[2] - t2r,
+            er[3] - t3r,
+        ];
+        *di = [
+            ei[0] + oi[0],
+            ei[1] + t1i,
+            ei[2] + t2i,
+            ei[3] + t3i,
+            ei[0] - oi[0],
+            ei[1] - t1i,
+            ei[2] - t2i,
+            ei[3] - t3i,
+        ];
+    }
+}
+
+/// Inner Stockham radix-4 stage `s` (`4 s < n1`) between the two column buffers.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn stage_r4_buf<F: FourStepFloat, const INV: bool>(
+    src_re: &[F],
+    src_im: &[F],
+    dst_re: &mut [F],
+    dst_im: &mut [F],
+    q: usize,
+    s: usize,
+) {
+    let (Some(s_nz), Some(span)) = (NonZero::new(s), s.checked_mul(4).and_then(NonZero::new))
+    else {
+        return;
+    };
+    let (Some(sr), Some(si)) = (parts::<_, 4>(src_re, q), parts::<_, 4>(src_im, q)) else {
+        return;
+    };
+    let dst = blocks_mut(dst_re, span).zip(blocks_mut(dst_im, span));
+    for ((br, bi), (or, oi)) in lockstep4(sr.map(|x| blocks(x, s_nz)))
+        .zip(lockstep4(si.map(|x| blocks(x, s_nz))))
+        .zip(dst)
+    {
+        let (Some(or), Some(oi)) = (parts_mut::<_, 4>(or, s), parts_mut::<_, 4>(oi, s)) else {
+            return;
+        };
+        let lanes = zip4(br).zip(zip4(bi)).zip(zip4_mut(or).zip(zip4_mut(oi)));
+        for (k, ((xr, xi), (or, oi))) in lanes.enumerate() {
+            let (yr, yi) = stage_bfly::<F, INV>(s, k, xr, xi);
+            for ((o, y), (p, z)) in or.into_iter().zip(yr).zip(oi.into_iter().zip(yi)) {
+                (*o, *p) = (y, z);
+            }
+        }
+    }
+}
+
+/// Last Stockham radix-4 stage (`4 s == n1`): butterfly `k` yields rows `k + j s` of column `c`,
+/// each multiplied by `W_N^{(k + j s) c}`.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn final_r4_col<F: FourStepFloat, const INV: bool>(
+    src_re: &[F],
+    src_im: &[F],
+    dst_re: &mut [F],
+    dst_im: &mut [F],
+    n: usize,
+    s: usize,
+    c: usize,
+    stride: NonZero<usize>,
+) {
+    let rows = s * stride.get();
+    let (Some(sr), Some(si)) = (parts::<_, 4>(src_re, s), parts::<_, 4>(src_im, s)) else {
+        return;
+    };
+    let (Some(dr), Some(di)) = (
+        parts_mut::<_, 4>(dst_re, rows),
+        parts_mut::<_, 4>(dst_im, rows),
+    ) else {
+        return;
+    };
+    let dst = lockstep4(dr.map(|p| column_mut(p, c, stride)))
+        .zip(lockstep4(di.map(|p| column_mut(p, c, stride))));
+    for (k, ((xr, xi), (or, oi))) in zip4(sr).zip(zip4(si)).zip(dst).enumerate() {
+        let (yr, yi) = stage_bfly::<F, INV>(s, k, xr, xi);
+        let mut row = k;
+        for ((o, y), (p, z)) in or.into_iter().zip(yr).zip(oi.into_iter().zip(yi)) {
+            let (wc, ws) = F::tw_pow2(n, row * c);
+            (*o, *p) = F::cmul_dir::<INV>(y, z, wc, ws);
+            row += s;
         }
     }
 }
