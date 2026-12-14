@@ -6,21 +6,16 @@
 
 use super::trig_float::{K51_F64, S3_F64, S51_F64, S52_F64, anchor_vec_f64, twiddle_f64_dir};
 use crate::arch_policy::mul_diff;
+use crate::simd::prelude::*;
 use crate::two_table::{TWO_TABLE_MAX_N, twiddle_pow2_f64};
-use fearless_simd::{Simd, prelude::*};
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn cmul_v<S: Simd, V: SimdFloat<S, Element = f64>>(
-    xr: V,
-    xi: V,
-    wr: V,
-    wi: V,
-) -> (V, V) {
+pub(super) fn cmul_v<I: Isa, V: FloatVec<I, Elem = f64>>(xr: V, xi: V, wr: V, wi: V) -> (V, V) {
     (mul_diff!(xr, wr, xi, wi), xr.mul_add(wi, xi * wr))
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn cmul_dir_v<S: Simd, V: SimdFloat<S, Element = f64>, const CONJ: bool>(
+pub(super) fn cmul_dir_v<I: Isa, V: FloatVec<I, Elem = f64>, const CONJ: bool>(
     xr: V,
     xi: V,
     wr: V,
@@ -34,14 +29,14 @@ pub(super) fn cmul_dir_v<S: Simd, V: SimdFloat<S, Element = f64>, const CONJ: bo
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r3_bfly_v<S: Simd, V: SimdFloat<S, Element = f64>, const INV: bool>(
-    simd: S,
+pub(super) fn r3_bfly_v<I: Isa, V: FloatVec<I, Elem = f64>, const INV: bool>(
+    isa: I,
     x0: (V, V),
     x1: (V, V),
     x2: (V, V),
 ) -> [(V, V); 3] {
-    let neg_half = V::splat(simd, -0.5f64);
-    let s3 = V::splat(simd, if INV { -S3_F64 } else { S3_F64 });
+    let neg_half = V::splat(isa, -0.5f64);
+    let s3 = V::splat(isa, if INV { -S3_F64 } else { S3_F64 });
     let (t1r, t1i) = (x1.0 + x2.0, x1.1 + x2.1);
     let (m1r, m1i) = (neg_half.mul_add(t1r, x0.0), neg_half.mul_add(t1i, x0.1));
     let (m2r, m2i) = (s3 * (x1.0 - x2.0), s3 * (x1.1 - x2.1));
@@ -53,15 +48,15 @@ pub(super) fn r3_bfly_v<S: Simd, V: SimdFloat<S, Element = f64>, const INV: bool
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r5_bfly_v<S: Simd, V: SimdFloat<S, Element = f64>, const INV: bool>(
-    simd: S,
+pub(super) fn r5_bfly_v<I: Isa, V: FloatVec<I, Elem = f64>, const INV: bool>(
+    isa: I,
     x: [(V, V); 5],
 ) -> [(V, V); 5] {
-    let neg_qtr = V::splat(simd, -0.25f64);
-    let k51 = V::splat(simd, K51_F64);
-    let s51 = V::splat(simd, if INV { -S51_F64 } else { S51_F64 });
-    let neg_s51 = V::splat(simd, if INV { S51_F64 } else { -S51_F64 });
-    let s52 = V::splat(simd, if INV { -S52_F64 } else { S52_F64 });
+    let neg_qtr = V::splat(isa, -0.25f64);
+    let k51 = V::splat(isa, K51_F64);
+    let s51 = V::splat(isa, if INV { -S51_F64 } else { S51_F64 });
+    let neg_s51 = V::splat(isa, if INV { S51_F64 } else { -S51_F64 });
+    let s52 = V::splat(isa, if INV { -S52_F64 } else { S52_F64 });
 
     let (t1r, t1i, t3r, t3i) = (
         x[1].0 + x[4].0,
@@ -95,19 +90,19 @@ pub(super) fn r5_bfly_v<S: Simd, V: SimdFloat<S, Element = f64>, const INV: bool
 
 /// Vector twiddle stream over `p = 0, W, 2W, ... < l` (`REANCHOR = 32` elements), supporting
 /// precomputed `tw_odd`, fast `two_table` pow2 lookup, and `f64`-anchored recurrence.
-pub(super) struct TwStreamF64<S: Simd, const W: usize, const INV: bool> {
+pub(super) struct TwStreamF64<I: Isa, const W: usize, const INV: bool> {
     den: u64,
     is_pow2_rom: bool,
     step1: (f64, f64),
-    step_wr: S::f64s,
-    step_wi: S::f64s,
-    w1r: S::f64s,
-    w1i: S::f64s,
+    step_wr: I::F64,
+    step_wi: I::F64,
+    w1r: I::F64,
+    w1i: I::F64,
 }
 
-impl<S: Simd, const W: usize, const INV: bool> TwStreamF64<S, W, INV> {
+impl<I: Isa, const W: usize, const INV: bool> TwStreamF64<I, W, INV> {
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn new(simd: S, den: u64) -> Self {
+    pub(super) fn new(isa: I, den: u64) -> Self {
         let is_pow2_rom = den.is_power_of_two() && (den as usize) <= TWO_TABLE_MAX_N;
         let step1 = if is_pow2_rom {
             (1.0, 0.0)
@@ -119,56 +114,48 @@ impl<S: Simd, const W: usize, const INV: bool> TwStreamF64<S, W, INV> {
         } else {
             twiddle_f64_dir(W as u64, den, INV)
         };
-        let z = S::f64s::splat(simd, 0.0);
+        let z = I::F64::splat(isa, 0.0);
         Self {
             den,
             is_pow2_rom,
             step1,
-            step_wr: S::f64s::splat(simd, step_w.0),
-            step_wi: S::f64s::splat(simd, step_w.1),
+            step_wr: I::F64::splat(isa, step_w.0),
+            step_wi: I::F64::splat(isa, step_w.1),
             w1r: z,
             w1i: z,
         }
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn load_pow2(&self, simd: S, p: usize, u: usize) -> (S::f64s, S::f64s) {
+    fn load_pow2(&self, isa: I, p: usize, u: usize) -> (I::F64, I::F64) {
         let (mut br, mut bi) = ([0.0f64; W], [0.0f64; W]);
         let den_u = self.den as usize;
         for (lane, (r_s, i_s)) in br.iter_mut().zip(bi.iter_mut()).enumerate() {
             let (c, s) = twiddle_pow2_f64(den_u, (p + lane) * u);
             (*r_s, *i_s) = (c, if INV { s } else { -s });
         }
-        (
-            S::f64s::from_slice(simd, &br),
-            S::f64s::from_slice(simd, &bi),
-        )
+        (I::F64::from_slice(isa, &br), I::F64::from_slice(isa, &bi))
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn next_w1(
-        &mut self,
-        simd: S,
-        p: usize,
-        tw_odd: Option<&[f64]>,
-    ) -> (S::f64s, S::f64s) {
+    pub(super) fn next_w1(&mut self, isa: I, p: usize, tw_odd: Option<&[f64]>) -> (I::F64, I::F64) {
         if let Some(tbl) = tw_odd {
             let len = tbl.len() / 2;
             return (
-                S::f64s::from_slice(simd, &tbl[p..p + W]),
-                S::f64s::from_slice(simd, &tbl[len + p..len + p + W]),
+                I::F64::from_slice(isa, &tbl[p..p + W]),
+                I::F64::from_slice(isa, &tbl[len + p..len + p + W]),
             );
         }
         if self.is_pow2_rom {
-            return self.load_pow2(simd, p, 1);
+            return self.load_pow2(isa, p, 1);
         }
         if (p & 15) == 0 {
             let (br, bi) = anchor_vec_f64::<W>(0, p, 1, self.den, INV, self.step1);
-            self.w1r = S::f64s::from_slice(simd, &br);
-            self.w1i = S::f64s::from_slice(simd, &bi);
+            self.w1r = I::F64::from_slice(isa, &br);
+            self.w1i = I::F64::from_slice(isa, &bi);
         } else {
             (self.w1r, self.w1i) =
-                cmul_v::<S, S::f64s>(self.w1r, self.w1i, self.step_wr, self.step_wi);
+                cmul_v::<I, I::F64>(self.w1r, self.w1i, self.step_wr, self.step_wi);
         }
         (self.w1r, self.w1i)
     }
@@ -177,28 +164,28 @@ impl<S: Simd, const W: usize, const INV: bool> TwStreamF64<S, W, INV> {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn harmonic(
         &self,
-        simd: S,
+        isa: I,
         p: usize,
         u: usize,
         l: usize,
         tw_odd: Option<&[f64]>,
-        w1: (S::f64s, S::f64s),
-        w2: (S::f64s, S::f64s),
-    ) -> (S::f64s, S::f64s) {
+        w1: (I::F64, I::F64),
+        w2: (I::F64, I::F64),
+    ) -> (I::F64, I::F64) {
         if let Some(tbl) = tw_odd {
             let base = (u - 1) * 2 * l;
             return (
-                S::f64s::from_slice(simd, &tbl[base + p..base + p + W]),
-                S::f64s::from_slice(simd, &tbl[base + l + p..base + l + p + W]),
+                I::F64::from_slice(isa, &tbl[base + p..base + p + W]),
+                I::F64::from_slice(isa, &tbl[base + l + p..base + l + p + W]),
             );
         }
         if self.is_pow2_rom {
-            return self.load_pow2(simd, p, u);
+            return self.load_pow2(isa, p, u);
         }
         match u {
-            2 => cmul_v::<S, S::f64s>(w1.0, w1.1, w1.0, w1.1),
-            3 => cmul_v::<S, S::f64s>(w2.0, w2.1, w1.0, w1.1),
-            _ => cmul_v::<S, S::f64s>(w2.0, w2.1, w2.0, w2.1),
+            2 => cmul_v::<I, I::F64>(w1.0, w1.1, w1.0, w1.1),
+            3 => cmul_v::<I, I::F64>(w2.0, w2.1, w1.0, w1.1),
+            _ => cmul_v::<I, I::F64>(w2.0, w2.1, w2.0, w2.1),
         }
     }
 }

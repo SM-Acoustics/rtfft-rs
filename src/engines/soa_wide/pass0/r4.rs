@@ -3,12 +3,12 @@
 
 //! Wide SoA Stockham Radix-4 Pass-0 kernels (forward from time, inverse from split).
 
-use fearless_simd::{Simd, f32x4, prelude::*};
+use crate::simd::prelude::*;
 
 /// Pass 0 forward Stockham Radix-4 SIMD reading directly from interleaved `time_in[..2*m]`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn stockham_r4_pass0_time_simd<S: Simd>(
-    simd: S,
+pub(crate) fn stockham_r4_pass0_time_simd<I: Isa>(
+    isa: I,
     time_in: &[f32],
     dst_re: &mut [f32],
     dst_im: &mut [f32],
@@ -30,13 +30,13 @@ pub(crate) fn stockham_r4_pass0_time_simd<S: Simd>(
         .zip(dst_im[..m].as_chunks_mut::<16>().0.iter_mut())
     {
         let (r0, i0) =
-            f32x4::from_slice(simd, &c0[..4]).deinterleave(f32x4::from_slice(simd, &c0[4..8]));
+            I::F32x4::from_slice(isa, &c0[..4]).deinterleave(I::F32x4::from_slice(isa, &c0[4..8]));
         let (r1, i1) =
-            f32x4::from_slice(simd, &c1[..4]).deinterleave(f32x4::from_slice(simd, &c1[4..8]));
+            I::F32x4::from_slice(isa, &c1[..4]).deinterleave(I::F32x4::from_slice(isa, &c1[4..8]));
         let (r2, i2) =
-            f32x4::from_slice(simd, &c2[..4]).deinterleave(f32x4::from_slice(simd, &c2[4..8]));
+            I::F32x4::from_slice(isa, &c2[..4]).deinterleave(I::F32x4::from_slice(isa, &c2[4..8]));
         let (r3, i3) =
-            f32x4::from_slice(simd, &c3[..4]).deinterleave(f32x4::from_slice(simd, &c3[4..8]));
+            I::F32x4::from_slice(isa, &c3[..4]).deinterleave(I::F32x4::from_slice(isa, &c3[4..8]));
 
         let a0r = r0 + r2;
         let a0i = i0 + i2;
@@ -47,15 +47,15 @@ pub(crate) fn stockham_r4_pass0_time_simd<S: Simd>(
         let a3r = r1 - r3;
         let a3i = i1 - i3;
 
-        f32x4::store_four_interleaved([a0r + a2r, a1r + a3i, a0r - a2r, a1r - a3i], dr);
-        f32x4::store_four_interleaved([a0i + a2i, a1i - a3r, a0i - a2i, a1i + a3r], di);
+        I::F32x4::store_four_interleaved([a0r + a2r, a1r + a3i, a0r - a2r, a1r - a3i], dr);
+        I::F32x4::store_four_interleaved([a0i + a2i, a1i - a3r, a0i - a2i, a1i + a3r], di);
     }
 }
 
 /// Pass 0 inverse Stockham Radix-4 SIMD reading from split-complex `(src_re, src_im)`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn stockham_r4_pass0_split_inv_simd<S: Simd>(
-    simd: S,
+pub(crate) fn stockham_r4_pass0_split_inv_simd<I: Isa>(
+    isa: I,
     src_re: &[f32],
     src_im: &[f32],
     dst_re: &mut [f32],
@@ -101,14 +101,14 @@ pub(crate) fn stockham_r4_pass0_split_inv_simd<S: Simd>(
                 .zip(dst_im[..m].as_chunks_mut::<16>().0.iter_mut()),
         )
     {
-        let r0 = f32x4::from_slice(simd, r0_s);
-        let r1 = f32x4::from_slice(simd, r1_s);
-        let r2 = f32x4::from_slice(simd, r2_s);
-        let r3 = f32x4::from_slice(simd, r3_s);
-        let i0 = f32x4::from_slice(simd, i0_s);
-        let i1 = f32x4::from_slice(simd, i1_s);
-        let i2 = f32x4::from_slice(simd, i2_s);
-        let i3 = f32x4::from_slice(simd, i3_s);
+        let r0 = I::F32x4::from_slice(isa, r0_s);
+        let r1 = I::F32x4::from_slice(isa, r1_s);
+        let r2 = I::F32x4::from_slice(isa, r2_s);
+        let r3 = I::F32x4::from_slice(isa, r3_s);
+        let i0 = I::F32x4::from_slice(isa, i0_s);
+        let i1 = I::F32x4::from_slice(isa, i1_s);
+        let i2 = I::F32x4::from_slice(isa, i2_s);
+        let i3 = I::F32x4::from_slice(isa, i3_s);
 
         let a0r = r0 + r2;
         let a0i = i0 + i2;
@@ -119,7 +119,7 @@ pub(crate) fn stockham_r4_pass0_split_inv_simd<S: Simd>(
         let a3r = r1 - r3;
         let a3i = i1 - i3;
 
-        f32x4::store_four_interleaved([a0r + a2r, a1r - a3i, a0r - a2r, a1r + a3i], dr);
-        f32x4::store_four_interleaved([a0i + a2i, a1i + a3r, a0i - a2i, a1i - a3r], di);
+        I::F32x4::store_four_interleaved([a0r + a2r, a1r - a3i, a0r - a2r, a1r + a3i], dr);
+        I::F32x4::store_four_interleaved([a0i + a2i, a1i + a3r, a0i - a2i, a1i - a3r], di);
     }
 }

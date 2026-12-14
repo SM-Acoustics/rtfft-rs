@@ -14,11 +14,11 @@ use crate::cfft::four_step_col::four_step_step1_f32_simd;
 use crate::cfft::four_step_col::four_step_step1_f64_simd;
 use crate::cfft::four_step_factors;
 use crate::cfft::four_step_scalar::{Step1Io, four_step_step1_scalar};
+use crate::simd::prelude::*;
 #[cfg(feature = "f32")]
 use crate::transpose::{transpose_tiled_f32, transpose_tiled_f32_scalar};
 #[cfg(feature = "f64")]
 use crate::transpose::{transpose_tiled_f64, transpose_tiled_f64_scalar};
-use fearless_simd::Simd;
 
 /// Bailey Four-Step `f32` out-of-place CFFT (`N > 16384`, `scratch.len() >= 2*N + 2*N2`).
 #[cfg(feature = "f32")]
@@ -91,8 +91,8 @@ pub(crate) fn four_step_cfft_f32_ip_scalar<const INV: bool>(
 /// Bailey Four-Step `f32` out-of-place CFFT (SIMD, `N > 16384`, `scratch.len() >= 2*N + 2*N2`).
 #[cfg(feature = "f32")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn four_step_cfft_f32_simd<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn four_step_cfft_f32_simd<I: Isa, const INV: bool>(
+    isa: I,
     in_re: &[f32],
     in_im: &[f32],
     out_re: &mut [f32],
@@ -110,11 +110,11 @@ pub(crate) fn four_step_cfft_f32_simd<S: Simd, const INV: bool>(
         out_re: &mut out_re[..n],
         out_im: &mut out_im[..n],
     };
-    four_step_step1_f32_simd::<S, INV>(simd, &mut io, buf_re, buf_im, n1, n2);
+    four_step_step1_f32_simd::<I, INV>(isa, &mut io, buf_re, buf_im, n1, n2);
     for r in 0..n1 {
         let off = r * n2;
-        cfft_direct_f32_simd::<S, INV>(
-            simd,
+        cfft_direct_f32_simd::<I, INV>(
+            isa,
             &out_re[off..off + n2],
             &out_im[off..off + n2],
             &mut buf_re[off..off + n2],
@@ -123,15 +123,15 @@ pub(crate) fn four_step_cfft_f32_simd<S: Simd, const INV: bool>(
             n2,
         );
     }
-    transpose_tiled_f32(simd, buf_re, &mut out_re[..n], n1, n2);
-    transpose_tiled_f32(simd, buf_im, &mut out_im[..n], n1, n2);
+    transpose_tiled_f32(isa, buf_re, &mut out_re[..n], n1, n2);
+    transpose_tiled_f32(isa, buf_im, &mut out_im[..n], n1, n2);
 }
 
 /// Bailey Four-Step `f32` in-place CFFT (SIMD, `N > 16384`, `scratch.len() >= 2*N + 2*N2`).
 #[cfg(feature = "f32")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn four_step_cfft_f32_ip_simd<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn four_step_cfft_f32_ip_simd<I: Isa, const INV: bool>(
+    isa: I,
     re: &mut [f32],
     im: &mut [f32],
     scratch: &mut [f32],
@@ -145,11 +145,11 @@ pub(crate) fn four_step_cfft_f32_ip_simd<S: Simd, const INV: bool>(
         re: &mut re[..n],
         im: &mut im[..n],
     };
-    four_step_step1_f32_simd::<S, INV>(simd, &mut io, buf_re, buf_im, n1, n2);
+    four_step_step1_f32_simd::<I, INV>(isa, &mut io, buf_re, buf_im, n1, n2);
     for r in 0..n1 {
         let off = r * n2;
-        cfft_direct_f32_simd::<S, INV>(
-            simd,
+        cfft_direct_f32_simd::<I, INV>(
+            isa,
             &re[off..off + n2],
             &im[off..off + n2],
             &mut buf_re[off..off + n2],
@@ -158,8 +158,8 @@ pub(crate) fn four_step_cfft_f32_ip_simd<S: Simd, const INV: bool>(
             n2,
         );
     }
-    transpose_tiled_f32(simd, buf_re, &mut re[..n], n1, n2);
-    transpose_tiled_f32(simd, buf_im, &mut im[..n], n1, n2);
+    transpose_tiled_f32(isa, buf_re, &mut re[..n], n1, n2);
+    transpose_tiled_f32(isa, buf_im, &mut im[..n], n1, n2);
 }
 
 /// Bailey Four-Step `f64` out-of-place CFFT (scalar, `N > 16384`, `scratch.len() >= 2*N + 2*N2`).
@@ -235,8 +235,8 @@ pub(crate) fn four_step_cfft_f64_ip_scalar<const INV: bool>(
 /// Bailey Four-Step `f64` out-of-place CFFT (SIMD, `N > 16384`, `scratch.len() >= 2*N + 2*N2`).
 #[cfg(feature = "f64")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn four_step_cfft_f64_simd<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn four_step_cfft_f64_simd<I: Isa, const INV: bool>(
+    isa: I,
     in_re: &[f64],
     in_im: &[f64],
     out_re: &mut [f64],
@@ -256,11 +256,11 @@ pub(crate) fn four_step_cfft_f64_simd<S: Simd, const INV: bool>(
         out_re: &mut out_re[..n],
         out_im: &mut out_im[..n],
     };
-    four_step_step1_f64_simd::<S, INV>(simd, &mut io, buf_re, buf_im, n1, n2);
+    four_step_step1_f64_simd::<I, INV>(isa, &mut io, buf_re, buf_im, n1, n2);
     for r in 0..n1 {
         let off = r * n2;
-        cfft_direct_f64_simd_split::<S, INV>(
-            simd,
+        cfft_direct_f64_simd_split::<I, INV>(
+            isa,
             &out_re[off..off + n2],
             &out_im[off..off + n2],
             &mut buf_re[off..off + n2],
@@ -270,15 +270,15 @@ pub(crate) fn four_step_cfft_f64_simd<S: Simd, const INV: bool>(
             n2,
         );
     }
-    transpose_tiled_f64(simd, buf_re, &mut out_re[..n], n1, n2);
-    transpose_tiled_f64(simd, buf_im, &mut out_im[..n], n1, n2);
+    transpose_tiled_f64(isa, buf_re, &mut out_re[..n], n1, n2);
+    transpose_tiled_f64(isa, buf_im, &mut out_im[..n], n1, n2);
 }
 
 /// Bailey Four-Step `f64` in-place CFFT (SIMD, `N > 16384`, `scratch.len() >= 2*N + 2*N2`).
 #[cfg(feature = "f64")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn four_step_cfft_f64_ip_simd<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn four_step_cfft_f64_ip_simd<I: Isa, const INV: bool>(
+    isa: I,
     re: &mut [f64],
     im: &mut [f64],
     scratch: &mut [f64],
@@ -294,11 +294,11 @@ pub(crate) fn four_step_cfft_f64_ip_simd<S: Simd, const INV: bool>(
         re: &mut re[..n],
         im: &mut im[..n],
     };
-    four_step_step1_f64_simd::<S, INV>(simd, &mut io, buf_re, buf_im, n1, n2);
+    four_step_step1_f64_simd::<I, INV>(isa, &mut io, buf_re, buf_im, n1, n2);
     for r in 0..n1 {
         let off = r * n2;
-        cfft_direct_f64_simd_split::<S, INV>(
-            simd,
+        cfft_direct_f64_simd_split::<I, INV>(
+            isa,
             &re[off..off + n2],
             &im[off..off + n2],
             &mut buf_re[off..off + n2],
@@ -308,6 +308,6 @@ pub(crate) fn four_step_cfft_f64_ip_simd<S: Simd, const INV: bool>(
             n2,
         );
     }
-    transpose_tiled_f64(simd, buf_re, &mut re[..n], n1, n2);
-    transpose_tiled_f64(simd, buf_im, &mut im[..n], n1, n2);
+    transpose_tiled_f64(isa, buf_re, &mut re[..n], n1, n2);
+    transpose_tiled_f64(isa, buf_im, &mut im[..n], n1, n2);
 }

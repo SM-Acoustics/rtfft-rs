@@ -8,7 +8,7 @@ mod pass0;
 mod real;
 mod stage;
 
-use fearless_simd::Simd;
+use crate::simd::prelude::*;
 use pass0::{
     stockham_r4_pass0_split_inv_simd, stockham_r4_pass0_time_simd,
     stockham_r8_pass0_split_inv_simd, stockham_r8_pass0_time_simd,
@@ -18,8 +18,8 @@ use stage::{stockham_r4_final_inv_interleave_simd, stockham_r4_stage_simd};
 
 /// Complete wide SoA forward real FFT (`time_in[..2*m]` -> split-complex `spec_re`, `spec_im`).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn rfft_forward_soa_wide<S: Simd>(
-    simd: S,
+pub(crate) fn rfft_forward_soa_wide<I: Isa>(
+    isa: I,
     time_in: &[f32],
     spec_re: &mut [f32],
     spec_im: &mut [f32],
@@ -42,29 +42,29 @@ pub(crate) fn rfft_forward_soa_wide<S: Simd>(
         }
 
         let mut s = if first_is_r8 {
-            stockham_r8_pass0_time_simd(simd, time_in, cur_re, cur_im, m);
+            stockham_r8_pass0_time_simd(isa, time_in, cur_re, cur_im, m);
             8
         } else {
-            stockham_r4_pass0_time_simd(simd, time_in, cur_re, cur_im, m);
+            stockham_r4_pass0_time_simd(isa, time_in, cur_re, cur_im, m);
             4
         };
 
         while s < m {
-            stockham_r4_stage_simd::<S, false>(simd, cur_re, cur_im, nxt_re, nxt_im, m, s);
+            stockham_r4_stage_simd::<I, false>(isa, cur_re, cur_im, nxt_re, nxt_im, m, s);
             core::mem::swap(&mut cur_re, &mut nxt_re);
             core::mem::swap(&mut cur_im, &mut nxt_im);
             s <<= 2;
         }
     }
 
-    r2c_untangle_simd(simd, sc_re, sc_im, spec_re, spec_im, m);
+    r2c_untangle_simd(isa, sc_re, sc_im, spec_re, spec_im, m);
 }
 
 /// Complete wide SoA normalized inverse real FFT (split-complex `spec_re`, `spec_im` ->
 /// `time_out[..2*m]`).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn rfft_inverse_soa_wide<S: Simd>(
-    simd: S,
+pub(crate) fn rfft_inverse_soa_wide<I: Isa>(
+    isa: I,
     spec_re: &[f32],
     spec_im: &[f32],
     time_out: &mut [f32],
@@ -86,25 +86,25 @@ pub(crate) fn rfft_inverse_soa_wide<S: Simd>(
             core::mem::swap(&mut cur_im, &mut nxt_im);
         }
 
-        c2r_preprocess_natural_simd(simd, spec_re, spec_im, cur_re, cur_im, m);
+        c2r_preprocess_natural_simd(isa, spec_re, spec_im, cur_re, cur_im, m);
 
         let mut s = if first_is_r8 {
-            stockham_r8_pass0_split_inv_simd(simd, cur_re, cur_im, nxt_re, nxt_im, m);
+            stockham_r8_pass0_split_inv_simd(isa, cur_re, cur_im, nxt_re, nxt_im, m);
             8
         } else {
-            stockham_r4_pass0_split_inv_simd(simd, cur_re, cur_im, nxt_re, nxt_im, m);
+            stockham_r4_pass0_split_inv_simd(isa, cur_re, cur_im, nxt_re, nxt_im, m);
             4
         };
         core::mem::swap(&mut cur_re, &mut nxt_re);
         core::mem::swap(&mut cur_im, &mut nxt_im);
 
         while s * 4 < m {
-            stockham_r4_stage_simd::<S, true>(simd, cur_re, cur_im, nxt_re, nxt_im, m, s);
+            stockham_r4_stage_simd::<I, true>(isa, cur_re, cur_im, nxt_re, nxt_im, m, s);
             core::mem::swap(&mut cur_re, &mut nxt_re);
             core::mem::swap(&mut cur_im, &mut nxt_im);
             s <<= 2;
         }
     }
 
-    stockham_r4_final_inv_interleave_simd(simd, sc_re, sc_im, time_out, m);
+    stockham_r4_final_inv_interleave_simd(isa, sc_re, sc_im, time_out, m);
 }

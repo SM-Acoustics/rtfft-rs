@@ -12,19 +12,19 @@ pub(super) use inv::{stockham_r4_pass0_aosoa_inv, stockham_r8_pass0_aosoa_inv};
 pub(super) use split::{stockham_r4_pass0_split_aosoa, stockham_r8_pass0_split_aosoa};
 
 use super::lane4::transpose_4x4;
-use fearless_simd::{Simd, f32x4, prelude::*};
+use crate::simd::prelude::*;
 
 /// Stores the outputs of a 4-lane pass-0 butterfly (`j = j0..j0+4`, indices `4j + r`) as
 /// AoSoA-`W` packets: `W = 4` -> 4x `[tr_j | ti_j]`; `W = 8` -> 2x `[tr_j, tr_j+1 | ti_j, ti_j+1]`.
 /// Straight-line stores: an array `into_iter()` here is not unrolled on x86 (stack round-trip).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn st_4pkts<S: Simd, const W: usize>(
-    r: [f32x4<S>; 4],
-    i: [f32x4<S>; 4],
+pub(crate) fn st_4pkts<I: Isa, const W: usize>(
+    r: [I::F32x4; 4],
+    i: [I::F32x4; 4],
     dst: &mut [[f32; 4]; 8],
 ) {
-    let [t0, t1, t2, t3] = transpose_4x4(r);
-    let [u0, u1, u2, u3] = transpose_4x4(i);
+    let [t0, t1, t2, t3] = transpose_4x4::<I>(r);
+    let [u0, u1, u2, u3] = transpose_4x4::<I>(i);
     let (x1, x2, x5, x6) = if W == 4 {
         (u0, t1, u2, t3)
     } else {
@@ -44,9 +44,9 @@ pub(crate) fn st_4pkts<S: Simd, const W: usize>(
 /// Stores the outputs of a 4-lane Radix-8 pass-0 butterfly (indices `8j + r`) as AoSoA-`W`
 /// packets: `W = 4` -> per `j` `[r0..3 | i0..3]`, `[r4..7 | i4..7]`; `W = 8` -> `[r0..7 | i0..7]`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn st_8pkts<S: Simd, const W: usize>(
-    r: [f32x4<S>; 8],
-    i: [f32x4<S>; 8],
+pub(crate) fn st_8pkts<I: Isa, const W: usize>(
+    r: [I::F32x4; 8],
+    i: [I::F32x4; 8],
     dst: &mut [[f32; 4]; 16],
 ) {
     let [r0, r1, r2, r3, r4, r5, r6, r7] = r;
@@ -84,25 +84,25 @@ pub(crate) fn st_8pkts<S: Simd, const W: usize>(
             [o1, o3, o5, o7, o9, o11, o13, o15],
         )
     };
-    let [a0, a1, a2, a3] = transpose_4x4([r0, r1, r2, r3]);
-    let [b0, b1, b2, b3] = transpose_4x4([i0, i1, i2, i3]);
-    st_8pkts_half(a0, b0, a1, b1, a2, b2, a3, b3, lo);
-    let [c0, c1, c2, c3] = transpose_4x4([r4, r5, r6, r7]);
-    let [d0, d1, d2, d3] = transpose_4x4([i4, i5, i6, i7]);
-    st_8pkts_half(c0, d0, c1, d1, c2, d2, c3, d3, hi);
+    let [a0, a1, a2, a3] = transpose_4x4::<I>([r0, r1, r2, r3]);
+    let [b0, b1, b2, b3] = transpose_4x4::<I>([i0, i1, i2, i3]);
+    st_8pkts_half::<I>(a0, b0, a1, b1, a2, b2, a3, b3, lo);
+    let [c0, c1, c2, c3] = transpose_4x4::<I>([r4, r5, r6, r7]);
+    let [d0, d1, d2, d3] = transpose_4x4::<I>([i4, i5, i6, i7]);
+    st_8pkts_half::<I>(c0, d0, c1, d1, c2, d2, c3, d3, hi);
 }
 
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn st_8pkts_half<S: Simd>(
-    v0: f32x4<S>,
-    v1: f32x4<S>,
-    v2: f32x4<S>,
-    v3: f32x4<S>,
-    v4: f32x4<S>,
-    v5: f32x4<S>,
-    v6: f32x4<S>,
-    v7: f32x4<S>,
+fn st_8pkts_half<I: Isa>(
+    v0: I::F32x4,
+    v1: I::F32x4,
+    v2: I::F32x4,
+    v3: I::F32x4,
+    v4: I::F32x4,
+    v5: I::F32x4,
+    v6: I::F32x4,
+    v7: I::F32x4,
     dst: [&mut [f32; 4]; 8],
 ) {
     let [d0, d1, d2, d3, d4, d5, d6, d7] = dst;

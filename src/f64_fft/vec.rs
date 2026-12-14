@@ -1,28 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! AoSoA-`W` (`f64x2` / `f64x4` / `f64x8`) vector abstraction, Radix-4 butterfly, twiddle loader,
+//! AoSoA-`W` (`I::F64x2` / `I::F64x4` / `I::F64x8`) vector abstraction, Radix-4 butterfly, twiddle loader,
 //! and fused `pass0 -> AoSoA-W` kernels for `f64_fft`.
 
+use crate::simd::prelude::*;
 use crate::two_table::FRAC_1_SQRT_2_F64;
 #[cfg(feature = "compact-fft-rom")]
 use crate::two_table::twiddle_pow2_f64;
-use fearless_simd::{Simd, f64x2, f64x4, f64x8, prelude::*};
 
 /// AoSoA-`W` vector operations in `f64` (`W in {2, 4, 8}`).
-pub(super) trait F64Vec<S: Simd, const W: usize>:
+pub(super) trait F64Vec<I: Isa, const W: usize>:
     Copy
     + core::ops::Add<Output = Self>
     + core::ops::Sub<Output = Self>
     + core::ops::Mul<Output = Self>
     + core::ops::Neg<Output = Self>
 {
-    fn ld(simd: S, src: &[f64]) -> Self;
+    fn ld(isa: I, src: &[f64]) -> Self;
     fn st(self, dst: &mut [f64]);
     fn fmadd(self, a: Self, b: Self) -> Self;
     fn fmsub(self, a: Self, b: Self) -> Self;
-    fn ld_pkt(simd: S, pkt: &[f64]) -> (Self, Self) {
-        (Self::ld(simd, &pkt[..W]), Self::ld(simd, &pkt[W..2 * W]))
+    fn ld_pkt(isa: I, pkt: &[f64]) -> (Self, Self) {
+        (Self::ld(isa, &pkt[..W]), Self::ld(isa, &pkt[W..2 * W]))
     }
     fn st_pkt(re: Self, im: Self, pkt: &mut [f64]) {
         re.st(&mut pkt[..W]);
@@ -30,32 +30,24 @@ pub(super) trait F64Vec<S: Simd, const W: usize>:
     }
 }
 
-macro_rules! impl_f64_vec {
-    ($ty:ident, $w:expr) => {
-        impl<S: Simd> F64Vec<S, $w> for $ty<S> {
-            #[cfg_attr(not(debug_assertions), inline(always))]
-            fn ld(simd: S, src: &[f64]) -> Self {
-                Self::from_slice(simd, &src[..$w])
-            }
-            #[cfg_attr(not(debug_assertions), inline(always))]
-            fn st(self, dst: &mut [f64]) {
-                self.store_slice(&mut dst[..$w]);
-            }
-            #[cfg_attr(not(debug_assertions), inline(always))]
-            fn fmadd(self, a: Self, b: Self) -> Self {
-                self.mul_add(a, b)
-            }
-            #[cfg_attr(not(debug_assertions), inline(always))]
-            fn fmsub(self, a: Self, b: Self) -> Self {
-                self.mul_sub(a, b)
-            }
-        }
-    };
+impl<I: Isa, V: FloatVec<I, Elem = f64, Array = [f64; W]>, const W: usize> F64Vec<I, W> for V {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn ld(isa: I, src: &[f64]) -> Self {
+        Self::from_slice(isa, &src[..W])
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn st(self, dst: &mut [f64]) {
+        self.store_slice(&mut dst[..W]);
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn fmadd(self, a: Self, b: Self) -> Self {
+        self.mul_add(a, b)
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn fmsub(self, a: Self, b: Self) -> Self {
+        self.mul_sub(a, b)
+    }
 }
-
-impl_f64_vec!(f64x2, 2);
-impl_f64_vec!(f64x4, 4);
-impl_f64_vec!(f64x8, 8);
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn dft4_f64<const INV: bool>(
@@ -263,8 +255,8 @@ pub(super) fn pass0_r8_to_aosoa_f64<const W: usize, const INV: bool>(
 /// (`s >= W`): contiguous per-stage ROM rows (default), or two-table products (`compact-fft-rom`).
 #[cfg(not(feature = "compact-fft-rom"))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
-    simd: S,
+pub(super) fn r4_tw_iter<I: Isa, V: F64Vec<I, W>, const W: usize>(
+    isa: I,
     span: usize,
 ) -> impl Iterator<Item = [V; 6]> {
     let [c1, s1, c2, s2, c3, s3] = super::rom::stage_rows(span >> 2);
@@ -275,12 +267,12 @@ pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
         .zip(ch(c3).zip(ch(s3)))
         .map(move |(((c1, s1), (c2, s2)), (c3, s3))| {
             [
-                V::ld(simd, c1),
-                V::ld(simd, s1),
-                V::ld(simd, c2),
-                V::ld(simd, s2),
-                V::ld(simd, c3),
-                V::ld(simd, s3),
+                V::ld(isa, c1),
+                V::ld(isa, s1),
+                V::ld(isa, c2),
+                V::ld(isa, s2),
+                V::ld(isa, c3),
+                V::ld(isa, s3),
             ]
         })
 }
@@ -288,19 +280,19 @@ pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
 /// Compact-ROM [`r4_tw_iter`]: two-table products per lane.
 #[cfg(feature = "compact-fft-rom")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
-    simd: S,
+pub(super) fn r4_tw_iter<I: Isa, V: F64Vec<I, W>, const W: usize>(
+    isa: I,
     span: usize,
 ) -> impl Iterator<Item = [V; 6]> {
     (0..span >> 2)
         .step_by(W)
-        .map(move |k| load_r4_tw_f64::<S, V, W>(simd, span, k))
+        .map(move |k| load_r4_tw_f64::<I, V, W>(isa, span, k))
 }
 
 #[cfg(feature = "compact-fft-rom")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn load_r4_tw_f64<S: Simd, V: F64Vec<S, W>, const W: usize>(
-    simd: S,
+pub(super) fn load_r4_tw_f64<I: Isa, V: F64Vec<I, W>, const W: usize>(
+    isa: I,
     span: usize,
     k: usize,
 ) -> [V; 6] {
@@ -323,17 +315,17 @@ pub(super) fn load_r4_tw_f64<S: Simd, V: F64Vec<S, W>, const W: usize>(
         s3a[l] = s3;
     }
     [
-        V::ld(simd, &c1a[..W]),
-        V::ld(simd, &s1a[..W]),
-        V::ld(simd, &c2a[..W]),
-        V::ld(simd, &s2a[..W]),
-        V::ld(simd, &c3a[..W]),
-        V::ld(simd, &s3a[..W]),
+        V::ld(isa, &c1a[..W]),
+        V::ld(isa, &s1a[..W]),
+        V::ld(isa, &c2a[..W]),
+        V::ld(isa, &s2a[..W]),
+        V::ld(isa, &c3a[..W]),
+        V::ld(isa, &s3a[..W]),
     ]
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r4_bfly_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
+pub(super) fn r4_bfly_f64<I: Isa, V: F64Vec<I, W>, const W: usize, const INV: bool>(
     x: [V; 8],
     tw: [V; 6],
 ) -> [V; 8] {

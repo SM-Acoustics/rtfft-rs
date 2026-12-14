@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # `rtfft` (`rtfft-rs`)
 
-**`[UNDER DEVELOPMENT]`** **Allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` FFT engine in pure Rust**: `f32` & `f64` SIMD (`fearless_simd 1.3.0`) and FPU-free fixed-point Block-Floating-Point `Q1.31` / `Q1.15` across **1D RFFT & CFFT** (power-of-two up to `N = 2^20`, 5-smooth mixed-radix `2^a 3^b 5^c`, and Bluestein arbitrary/prime lengths) plus **separable 2D & 3D** transforms.
+**`[UNDER DEVELOPMENT]`** **Allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` FFT engine in pure Rust**: `f32` & `f64` SIMD (the vendor-neutral `rtcore_dsp::simd` port) and FPU-free fixed-point Block-Floating-Point `Q1.31` / `Q1.15` across **1D RFFT & CFFT** (power-of-two up to `N = 2^20`, 5-smooth mixed-radix `2^a 3^b 5^c`, and Bluestein arbitrary/prime lengths) plus **separable 2D & 3D** transforms.
 
 Originally extracted from [`SM-Acoustics/rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) but now is a separate product and entirely general purpose FFT library, so real-time audio plugins, embedded DSP firmware, FPU-less microcontrollers (ESP32-C6 / Cortex-M0), scientific computing, and partitioned convolvers share a single verified FFT crate with zero mandatory heap allocation.
 
@@ -184,10 +184,10 @@ Full min/median tables (including `zldsp-fft`, Q1.31 Radix-4 BFP-32 benchmarks, 
 
 | Feature | Default | Description |
 |---|---:|---|
-| `f32` | **Yes** | Enables `f32` SIMD/scalar engines (`RtFft`, `RtFftPlan`, `CfftF32Plan`, `Mixed*F32Plan`, `BluesteinF32Plan`, `Fft2d/3dF32Plan`, `Rfft2d/3dF32Plan`) via `fearless_simd`. |
-| `f64` | No | Enables IEEE 754 `f64` SIMD (`AoSoA<W>` over `f64x2`/`f64x4`/`f64x8`) and scalar engines (`CfftF64Plan`, `RtFftF64Plan`, `Mixed*F64Plan`, `BluesteinF64Plan`, `Fft2d/3dF64Plan`, `Rfft2d/3dF64Plan`, `16,400 B` two-table ROM + `393,024 B` per-stage rows unless `compact-fft-rom`). |
+| `f32` | **Yes** | Enables `f32` SIMD/scalar engines (`RtFft`, `RtFftPlan`, `CfftF32Plan`, `Mixed*F32Plan`, `BluesteinF32Plan`, `Fft2d/3dF32Plan`, `Rfft2d/3dF32Plan`) on the `rtcore_dsp::simd` port. |
+| `f64` | No | Enables IEEE 754 `f64` SIMD (`AoSoA<W>` over `Isa::F64x2`/`F64x4`/`F64x8`) and scalar engines (`CfftF64Plan`, `RtFftF64Plan`, `Mixed*F64Plan`, `BluesteinF64Plan`, `Fft2d/3dF64Plan`, `Rfft2d/3dF64Plan`, `16,400 B` two-table ROM + `393,024 B` per-stage rows unless `compact-fft-rom`). |
 | `avx2-wide` | No | Compile-time opt-in to AoSoA-8 (`f32x8`) on AVX2 hosts for `N >= 256` (faster by `8..26%` on full-width 256-bit Zen 3+/Xeon; implies `f32`). |
-| `std` | No | Enables runtime CPU detection in `Backend::auto()` and cached `OnceLock` AoSoA-4/8 micro-probe in `Backend::auto_tuned()` via `fearless_simd?/std` (does not pull `f32` or `fearless_simd` into `q31`/`q15` builds). |
+| `std` | No | Enables runtime CPU detection in `Backend::auto()` and cached `OnceLock` AoSoA-4/8 micro-probe in `Backend::auto_tuned()` via `rtcore-dsp/std` (does not pull `f32` or any SIMD backend into `q31`/`q15` builds). |
 | `compact-fft-rom` | No | Uses a `16,388 B` single quarter-wave `f32` twiddle table instead of the default `163,616 B` ROM (implies `f32`). |
 | `q31` | No | Enables FPU-free Q1.31 BFP-32 engines (`Q31FftPlan`, `Q31CfftPlan`, `Q31Mixed*Plan`, `Q31BluesteinPlan`, `Q31Fft2d/3dPlan`, `2,052 B` ROM, zero float/SIMD deps). |
 | `q15` | No | Enables FPU-free Q1.15 BFP-16 engines (`Q15FftPlan`, `Q15CfftPlan`, `Q15Mixed*Plan`, `Q15BluesteinPlan`, `Q15Fft2d/3dPlan`, `1,026 B` ROM, zero float/SIMD deps). |

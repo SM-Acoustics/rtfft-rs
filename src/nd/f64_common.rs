@@ -7,8 +7,8 @@ use crate::backend::Backend;
 use crate::error::FftError;
 use crate::f64_fft::CfftF64Plan;
 use crate::mixed_radix::MixedCfftF64Plan;
+use crate::simd::prelude::*;
 use crate::transpose::{transpose_tiled_f64, transpose_tiled_f64_scalar};
-use fearless_simd::dispatch;
 
 #[inline]
 pub(super) fn check_buf(actual: usize, expected: usize) -> Result<(), FftError> {
@@ -90,8 +90,27 @@ pub(super) fn transpose_f64(
     if backend.is_scalar() {
         transpose_tiled_f64_scalar(src, dst, rows, cols);
     } else {
-        dispatch!(backend.level(), simd => {
-            transpose_tiled_f64(simd, src, dst, rows, cols);
+        backend.dispatch(TransposeF64Kernel {
+            src,
+            dst,
+            rows,
+            cols,
         });
+    }
+}
+
+/// L1d-tiled transpose on the dispatched instruction set.
+struct TransposeF64Kernel<'a> {
+    src: &'a [f64],
+    dst: &'a mut [f64],
+    rows: usize,
+    cols: usize,
+}
+
+impl Kernel for TransposeF64Kernel<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, isa: I) {
+        transpose_tiled_f64(isa, self.src, self.dst, self.rows, self.cols);
     }
 }

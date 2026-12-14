@@ -4,19 +4,19 @@
 //! In-register `2x2` (`f64x2`), `4x4` (`f64x4`), and `8x8` (`f64x8`) SIMD micro-transposes and
 //! L1d-tiled matrix transposition in `f64`.
 
-use fearless_simd::{Simd, f64x2, f64x4, f64x8, prelude::*};
+use crate::simd::prelude::*;
 
 const TILE_F64: usize = 16;
 
 /// In-register `2 x 2` transpose via 2 `zip_low`/`zip_high` ops (Franchetti & Püschel, CC 2008).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn transpose_2x2_f64<S: Simd>(r: [f64x2<S>; 2]) -> [f64x2<S>; 2] {
+pub(crate) fn transpose_2x2_f64<I: Isa>(r: [I::F64x2; 2]) -> [I::F64x2; 2] {
     [r[0].zip_low(r[1]), r[0].zip_high(r[1])]
 }
 
 /// In-register `4 x 4` transpose via 8 `zip_low`/`zip_high` ops (Franchetti & Püschel, CC 2008).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn transpose_4x4_f64<S: Simd>(r: [f64x4<S>; 4]) -> [f64x4<S>; 4] {
+pub(crate) fn transpose_4x4_f64<I: Isa>(r: [I::F64x4; 4]) -> [I::F64x4; 4] {
     let u0 = r[0].zip_low(r[2]);
     let u1 = r[0].zip_high(r[2]);
     let u2 = r[1].zip_low(r[3]);
@@ -31,7 +31,7 @@ pub(crate) fn transpose_4x4_f64<S: Simd>(r: [f64x4<S>; 4]) -> [f64x4<S>; 4] {
 
 /// In-register `8 x 8` transpose via 24 `zip_low`/`zip_high` ops (Franchetti & Püschel, CC 2008).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn transpose_8x8_f64<S: Simd>(r: [f64x8<S>; 8]) -> [f64x8<S>; 8] {
+pub(crate) fn transpose_8x8_f64<I: Isa>(r: [I::F64x8; 8]) -> [I::F64x8; 8] {
     let a0 = r[0].zip_low(r[4]);
     let a1 = r[0].zip_high(r[4]);
     let a2 = r[1].zip_low(r[5]);
@@ -83,8 +83,8 @@ pub(crate) fn transpose_tiled_f64_scalar(src: &[f64], dst: &mut [f64], rows: usi
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn transpose_4x4_strips_f64<S: Simd>(
-    simd: S,
+fn transpose_4x4_strips_f64<I: Isa>(
+    isa: I,
     src: &[f64],
     dst: &mut [f64],
     dims: (usize, usize),
@@ -104,14 +104,14 @@ fn transpose_4x4_strips_f64<S: Simd>(
             while r < r_end {
                 let mut c = c0;
                 while c < c_end {
-                    let b0 = f64x4::from_slice(simd, &src[r * cols + c..r * cols + c + 4]);
+                    let b0 = I::F64x4::from_slice(isa, &src[r * cols + c..r * cols + c + 4]);
                     let b1 =
-                        f64x4::from_slice(simd, &src[(r + 1) * cols + c..(r + 1) * cols + c + 4]);
+                        I::F64x4::from_slice(isa, &src[(r + 1) * cols + c..(r + 1) * cols + c + 4]);
                     let b2 =
-                        f64x4::from_slice(simd, &src[(r + 2) * cols + c..(r + 2) * cols + c + 4]);
+                        I::F64x4::from_slice(isa, &src[(r + 2) * cols + c..(r + 2) * cols + c + 4]);
                     let b3 =
-                        f64x4::from_slice(simd, &src[(r + 3) * cols + c..(r + 3) * cols + c + 4]);
-                    let [t0, t1, t2, t3] = transpose_4x4_f64([b0, b1, b2, b3]);
+                        I::F64x4::from_slice(isa, &src[(r + 3) * cols + c..(r + 3) * cols + c + 4]);
+                    let [t0, t1, t2, t3] = transpose_4x4_f64::<I>([b0, b1, b2, b3]);
                     t0.store_slice(&mut dst[c * rows + r..c * rows + r + 4]);
                     t1.store_slice(&mut dst[(c + 1) * rows + r..(c + 1) * rows + r + 4]);
                     t2.store_slice(&mut dst[(c + 2) * rows + r..(c + 2) * rows + r + 4]);
@@ -127,8 +127,8 @@ fn transpose_4x4_strips_f64<S: Simd>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn transpose_2x2_strips_f64<S: Simd>(
-    simd: S,
+fn transpose_2x2_strips_f64<I: Isa>(
+    isa: I,
     src: &[f64],
     dst: &mut [f64],
     dims: (usize, usize),
@@ -148,10 +148,10 @@ fn transpose_2x2_strips_f64<S: Simd>(
             while r < r_end {
                 let mut c = c0;
                 while c < c_end {
-                    let b0 = f64x2::from_slice(simd, &src[r * cols + c..r * cols + c + 2]);
+                    let b0 = I::F64x2::from_slice(isa, &src[r * cols + c..r * cols + c + 2]);
                     let b1 =
-                        f64x2::from_slice(simd, &src[(r + 1) * cols + c..(r + 1) * cols + c + 2]);
-                    let [t0, t1] = transpose_2x2_f64([b0, b1]);
+                        I::F64x2::from_slice(isa, &src[(r + 1) * cols + c..(r + 1) * cols + c + 2]);
+                    let [t0, t1] = transpose_2x2_f64::<I>([b0, b1]);
                     t0.store_slice(&mut dst[c * rows + r..c * rows + r + 2]);
                     t1.store_slice(&mut dst[(c + 1) * rows + r..(c + 1) * rows + r + 2]);
                     c += 2;
@@ -167,8 +167,8 @@ fn transpose_2x2_strips_f64<S: Simd>(
 /// SIMD L1d-tiled transpose of an `rows x cols` matrix into `cols x rows` using `8x8` / `4x4` /
 /// `2x2` in-register micro-transposes so at most one remainder row hits scalar code.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn transpose_tiled_f64<S: Simd>(
-    simd: S,
+pub(crate) fn transpose_tiled_f64<I: Isa>(
+    isa: I,
     src: &[f64],
     dst: &mut [f64],
     rows: usize,
@@ -178,7 +178,7 @@ pub(crate) fn transpose_tiled_f64<S: Simd>(
         dst[..cols].copy_from_slice(&src[..cols]);
         return;
     }
-    let lanes = S::f64s::LEN;
+    let lanes = I::F64::LANES;
     let c2 = cols & !1;
     let r2 = if cols >= 2 { rows & !1 } else { 0 };
     let (r4, c4) = if lanes >= 4 && rows >= 4 && cols >= 4 {
@@ -202,9 +202,9 @@ pub(crate) fn transpose_tiled_f64<S: Simd>(
                     while c < c_end {
                         let blk = core::array::from_fn(|i| {
                             let off = (r + i) * cols + c;
-                            f64x8::from_slice(simd, &src[off..off + 8])
+                            I::F64x8::from_slice(isa, &src[off..off + 8])
                         });
-                        let tr = transpose_8x8_f64(blk);
+                        let tr = transpose_8x8_f64::<I>(blk);
                         for (j, col) in tr.iter().enumerate() {
                             let off = (c + j) * rows + r;
                             col.store_slice(&mut dst[off..off + 8]);
@@ -217,14 +217,14 @@ pub(crate) fn transpose_tiled_f64<S: Simd>(
             }
             r0 += TILE_F64;
         }
-        transpose_4x4_strips_f64(simd, src, dst, (rows, cols), (0, r8), (c8, c4));
-        transpose_4x4_strips_f64(simd, src, dst, (rows, cols), (r8, r4), (0, c4));
+        transpose_4x4_strips_f64(isa, src, dst, (rows, cols), (0, r8), (c8, c4));
+        transpose_4x4_strips_f64(isa, src, dst, (rows, cols), (r8, r4), (0, c4));
     } else if r4 >= 4 {
-        transpose_4x4_strips_f64(simd, src, dst, (rows, cols), (0, r4), (0, c4));
+        transpose_4x4_strips_f64(isa, src, dst, (rows, cols), (0, r4), (0, c4));
     }
 
-    transpose_2x2_strips_f64(simd, src, dst, (rows, cols), (0, r4), (c4, c2));
-    transpose_2x2_strips_f64(simd, src, dst, (rows, cols), (r4, r2), (0, c2));
+    transpose_2x2_strips_f64(isa, src, dst, (rows, cols), (0, r4), (c4, c2));
+    transpose_2x2_strips_f64(isa, src, dst, (rows, cols), (r4, r2), (0, c2));
 
     for r in 0..r2 {
         for c in c2..cols {

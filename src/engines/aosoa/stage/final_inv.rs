@@ -6,14 +6,14 @@
 #[cfg(feature = "compact-fft-rom")]
 use super::super::vec::compute_w3;
 use super::super::vec::{AosoaVec, r4_bfly, rows, rows_mut};
-use fearless_simd::Simd;
+use crate::simd::prelude::*;
 
 /// Final inverse Stockham Radix-4 stage from AoSoA-`W` `(src_lo, src_hi)` -> interleaved
 /// `time_out`.
 #[cfg(not(feature = "compact-fft-rom"))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
-    simd: S,
+pub(crate) fn stockham_r4_final_inv_interleave_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize>(
+    isa: I,
     src_lo: &[f32],
     src_hi: &[f32],
     time_out: &mut [f32],
@@ -44,18 +44,18 @@ pub(crate) fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>,
 
     for ((((p0, p1), (p2, p3)), ((d0, d1), (d2, d3))), tw_p) in in_iter.zip(out_iter).zip(tw.iter())
     {
-        let [c1, s1, c2, s2v, c3, s3] = V::ld_tw(simd, tw_p);
-        let (r0, i0) = V::ld_pkt(simd, p0);
-        let (r1, i1) = V::ld_pkt(simd, p1);
-        let (r2, i2) = V::ld_pkt(simd, p2);
-        let (r3, i3) = V::ld_pkt(simd, p3);
+        let [c1, s1, c2, s2v, c3, s3] = V::ld_tw(isa, tw_p);
+        let (r0, i0) = V::ld_pkt(isa, p0);
+        let (r1, i1) = V::ld_pkt(isa, p1);
+        let (r2, i2) = V::ld_pkt(isa, p2);
+        let (r3, i3) = V::ld_pkt(isa, p3);
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2v, c3, s3, true
         );
-        V::st_interleave(y0r, y0i, d0);
-        V::st_interleave(y1r, y1i, d1);
-        V::st_interleave(y2r, y2i, d2);
-        V::st_interleave(y3r, y3i, d3);
+        V::st_interleave(isa, y0r, y0i, d0);
+        V::st_interleave(isa, y1r, y1i, d1);
+        V::st_interleave(isa, y2r, y2i, d2);
+        V::st_interleave(isa, y3r, y3i, d3);
     }
 }
 
@@ -63,12 +63,12 @@ pub(crate) fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>,
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn final_inv_half_compact_aosoa<
-    S: Simd,
-    V: AosoaVec<S, W>,
+    I: Isa,
+    V: AosoaVec<I, W>,
     const W: usize,
     const SECOND_HALF: bool,
 >(
-    simd: S,
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -100,8 +100,8 @@ fn final_inv_half_compact_aosoa<
 
     for (idx, (((p0, p1), (p2, p3)), ((d0, d1), (d2, d3)))) in in_iter.zip(out_iter).enumerate() {
         let off = idx * W;
-        let (c1, s1) = V::ld_w1(simd, s, if !SECOND_HALF { off } else { h + off });
-        let (c2_base, s2_base) = V::ld_w1(simd, h, off);
+        let (c1, s1) = V::ld_w1(isa, s, if !SECOND_HALF { off } else { h + off });
+        let (c2_base, s2_base) = V::ld_w1(isa, h, off);
         let (c2, s2) = if !SECOND_HALF {
             (c2_base, s2_base)
         } else {
@@ -109,23 +109,23 @@ fn final_inv_half_compact_aosoa<
         };
         let (c3, s3) = compute_w3!(c1, s1, c2, s2);
 
-        let (r0, i0) = V::ld_pkt(simd, p0);
-        let (r1, i1) = V::ld_pkt(simd, p1);
-        let (r2, i2) = V::ld_pkt(simd, p2);
-        let (r3, i3) = V::ld_pkt(simd, p3);
+        let (r0, i0) = V::ld_pkt(isa, p0);
+        let (r1, i1) = V::ld_pkt(isa, p1);
+        let (r2, i2) = V::ld_pkt(isa, p2);
+        let (r3, i3) = V::ld_pkt(isa, p3);
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) =
             r4_bfly!(r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2, c3, s3, true);
-        V::st_interleave(y0r, y0i, d0);
-        V::st_interleave(y1r, y1i, d1);
-        V::st_interleave(y2r, y2i, d2);
-        V::st_interleave(y3r, y3i, d3);
+        V::st_interleave(isa, y0r, y0i, d0);
+        V::st_interleave(isa, y1r, y1i, d1);
+        V::st_interleave(isa, y2r, y2i, d2);
+        V::st_interleave(isa, y3r, y3i, d3);
     }
 }
 
 #[cfg(feature = "compact-fft-rom")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize>(
-    simd: S,
+pub(crate) fn stockham_r4_final_inv_interleave_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize>(
+    isa: I,
     src_lo: &[f32],
     src_hi: &[f32],
     time_out: &mut [f32],
@@ -147,8 +147,8 @@ pub(crate) fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>,
     let (o2_a, o2_b) = o2.split_at_mut(h2);
     let (o3_a, o3_b) = o3.split_at_mut(h2);
 
-    final_inv_half_compact_aosoa::<S, V, W, false>(
-        simd,
+    final_inv_half_compact_aosoa::<I, V, W, false>(
+        isa,
         &q0[..h2],
         &q1[..h2],
         &q2[..h2],
@@ -160,8 +160,8 @@ pub(crate) fn stockham_r4_final_inv_interleave_aosoa<S: Simd, V: AosoaVec<S, W>,
         s,
         h,
     );
-    final_inv_half_compact_aosoa::<S, V, W, true>(
-        simd,
+    final_inv_half_compact_aosoa::<I, V, W, true>(
+        isa,
         &q0[h2..s2],
         &q1[h2..s2],
         &q2[h2..s2],

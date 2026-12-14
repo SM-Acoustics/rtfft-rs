@@ -6,7 +6,7 @@
 mod r4;
 mod r8;
 
-use fearless_simd::{Simd, f32x4, prelude::*};
+use crate::simd::prelude::*;
 
 pub(super) use r4::{stockham_r4_pass0_split_inv_simd, stockham_r4_pass0_time_simd};
 pub(super) use r8::{stockham_r8_pass0_split_inv_simd, stockham_r8_pass0_time_simd};
@@ -14,7 +14,7 @@ pub(super) use r8::{stockham_r8_pass0_split_inv_simd, stockham_r8_pass0_time_sim
 /// Transposes 8 `f32x4` vectors `[y0..y7]` (4 groups x 8 outputs) and writes 32 contiguous floats
 /// `[y0[0]..y7[0], y0[1]..y7[1], y0[2]..y7[2], y0[3]..y7[3]]` without bounds checks.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn store_eight_interleaved_f32x4<S: Simd>(y: [f32x4<S>; 8], dst: &mut [f32; 32]) {
+pub(super) fn store_eight_interleaved_f32x4<I: Isa>(y: [I::F32x4; 8], dst: &mut [f32; 32]) {
     let a0 = y[0].zip_low(y[2]);
     let a1 = y[0].zip_high(y[2]);
     let b0 = y[1].zip_low(y[3]);

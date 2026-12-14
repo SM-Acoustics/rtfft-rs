@@ -4,8 +4,8 @@
 //! SIMD direct split-complex power-of-two `f32` CFFT (`N = 2..=16384`) backed by `AoSoA-W`.
 
 use crate::engines::aosoa::{cfft_aosoa_f32, cfft_aosoa_f32_in_place};
+use crate::simd::prelude::*;
 use crate::tables::FRAC_1_SQRT_2_F32;
-use fearless_simd::{Simd, SimdBase};
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn cfft_2_f32(r0: f32, i0: f32, r1: f32, i1: f32, scale: f32) -> (f32, f32, f32, f32) {
@@ -97,16 +97,16 @@ fn cfft_8_f32<const INV: bool>(in_re: &[f32], in_im: &[f32], scale: f32) -> ([f3
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-const fn use_w8_cfft<S: Simd>(n: usize) -> bool {
-    cfg!(any(target_arch = "x86", target_arch = "x86_64")) && S::f32s::LEN >= 16 && n >= 64
+const fn use_w8_cfft<I: Isa>(n: usize) -> bool {
+    cfg!(any(target_arch = "x86", target_arch = "x86_64")) && I::F32::LANES >= 16 && n >= 64
 }
 
 /// Executes a direct split-complex power-of-two CFFT (`2 <= n <= 16384`) using `AoSoA-W` Stockham.
 /// `scratch.len() >= 2 * n`.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn cfft_direct_f32_simd<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn cfft_direct_f32_simd<I: Isa, const INV: bool>(
+    isa: I,
     in_re: &[f32],
     in_im: &[f32],
     out_re: &mut [f32],
@@ -139,9 +139,9 @@ pub(crate) fn cfft_direct_f32_simd<S: Simd, const INV: bool>(
         }
         _ => {
             let (sc_lo, sc_hi) = scratch[..2 * n].split_at_mut(n);
-            cfft_aosoa_f32::<S, INV, INV>(
-                simd,
-                use_w8_cfft::<S>(n),
+            cfft_aosoa_f32::<I, INV, INV>(
+                isa,
+                use_w8_cfft::<I>(n),
                 in_re,
                 in_im,
                 out_re,
@@ -158,8 +158,8 @@ pub(crate) fn cfft_direct_f32_simd<S: Simd, const INV: bool>(
 /// Executes an in-place direct split-complex power-of-two CFFT (`2 <= n <= 16384`) using `AoSoA-W`
 /// Stockham. `scratch.len() >= 2 * n`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn cfft_direct_f32_in_place_simd<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn cfft_direct_f32_in_place_simd<I: Isa, const INV: bool>(
+    isa: I,
     re: &mut [f32],
     im: &mut [f32],
     scratch: &mut [f32],
@@ -190,9 +190,9 @@ pub(crate) fn cfft_direct_f32_in_place_simd<S: Simd, const INV: bool>(
         }
         _ => {
             let (sc_lo, sc_hi) = scratch[..2 * n].split_at_mut(n);
-            cfft_aosoa_f32_in_place::<S, INV, INV>(
-                simd,
-                use_w8_cfft::<S>(n),
+            cfft_aosoa_f32_in_place::<I, INV, INV>(
+                isa,
+                use_w8_cfft::<I>(n),
                 re,
                 im,
                 sc_lo,

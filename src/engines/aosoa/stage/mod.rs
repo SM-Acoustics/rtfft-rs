@@ -16,14 +16,14 @@ use super::lane8::stage_s4_half_aosoa8;
 #[cfg(feature = "compact-fft-rom")]
 use super::vec::compute_w3;
 use super::vec::{AosoaVec, r4_bfly, rows, rows_mut};
-use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
+use crate::simd::prelude::*;
 
 /// Register-hoisted Stockham Radix-4 stage with one packet per block (`s == W`: AoSoA-4 `s == 4`,
 /// AoSoA-8 `s == 8`): 4 input streams + 1 contiguous 4-packet output stream.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn stage_hoist1_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
-    simd: S,
+fn stage_hoist1_half_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INVERSE: bool>(
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -38,10 +38,10 @@ fn stage_hoist1_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
         .zip(rows::<W, 2>(q2).iter().zip(rows::<W, 2>(q3).iter()))
         .zip(rows_mut::<W, 8>(dst).iter_mut())
     {
-        let (r0, i0) = V::ld_pkt(simd, p0);
-        let (r1, i1) = V::ld_pkt(simd, p1);
-        let (r2, i2) = V::ld_pkt(simd, p2);
-        let (r3, i3) = V::ld_pkt(simd, p3);
+        let (r0, i0) = V::ld_pkt(isa, p0);
+        let (r1, i1) = V::ld_pkt(isa, p1);
+        let (r2, i2) = V::ld_pkt(isa, p2);
+        let (r3, i3) = V::ld_pkt(isa, p3);
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2, c3, s3, INVERSE
         );
@@ -63,8 +63,8 @@ fn stage_hoist1_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
 #[cfg(not(feature = "compact-fft-rom"))]
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn stage_full_packed_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
-    simd: S,
+fn stage_full_packed_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INVERSE: bool>(
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -95,11 +95,11 @@ fn stage_full_packed_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
 
     for ((((p0, p1), (p2, p3)), ((o0, o1), (o2, o3))), tw_p) in in_iter.zip(out_iter).zip(tw.iter())
     {
-        let [c1, s1, c2, s2v, c3, s3] = V::ld_tw(simd, tw_p);
-        let (r0, i0) = V::ld_pkt(simd, p0);
-        let (r1, i1) = V::ld_pkt(simd, p1);
-        let (r2, i2) = V::ld_pkt(simd, p2);
-        let (r3, i3) = V::ld_pkt(simd, p3);
+        let [c1, s1, c2, s2v, c3, s3] = V::ld_tw(isa, tw_p);
+        let (r0, i0) = V::ld_pkt(isa, p0);
+        let (r1, i1) = V::ld_pkt(isa, p1);
+        let (r2, i2) = V::ld_pkt(isa, p2);
+        let (r3, i3) = V::ld_pkt(isa, p3);
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2v, c3, s3, INVERSE
         );
@@ -115,13 +115,13 @@ fn stage_full_packed_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn stage_half_compact_aosoa<
-    S: Simd,
-    V: AosoaVec<S, W>,
+    I: Isa,
+    V: AosoaVec<I, W>,
     const W: usize,
     const SECOND_HALF: bool,
     const INVERSE: bool,
 >(
-    simd: S,
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -153,8 +153,8 @@ fn stage_half_compact_aosoa<
 
     for (idx, (((p0, p1), (p2, p3)), ((o0, o1), (o2, o3)))) in in_iter.zip(out_iter).enumerate() {
         let off = idx * W;
-        let (c1, s1) = V::ld_w1(simd, s, if !SECOND_HALF { off } else { h + off });
-        let (c2_base, s2_base) = V::ld_w1(simd, h, off);
+        let (c1, s1) = V::ld_w1(isa, s, if !SECOND_HALF { off } else { h + off });
+        let (c2_base, s2_base) = V::ld_w1(isa, h, off);
         let (c2, s2) = if !SECOND_HALF {
             (c2_base, s2_base)
         } else {
@@ -162,10 +162,10 @@ fn stage_half_compact_aosoa<
         };
         let (c3, s3) = compute_w3!(c1, s1, c2, s2);
 
-        let (r0, i0) = V::ld_pkt(simd, p0);
-        let (r1, i1) = V::ld_pkt(simd, p1);
-        let (r2, i2) = V::ld_pkt(simd, p2);
-        let (r3, i3) = V::ld_pkt(simd, p3);
+        let (r0, i0) = V::ld_pkt(isa, p0);
+        let (r1, i1) = V::ld_pkt(isa, p1);
+        let (r2, i2) = V::ld_pkt(isa, p2);
+        let (r3, i3) = V::ld_pkt(isa, p3);
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
             r0, i0, r1, i1, r2, i2, r3, i3, c1, s1, c2, s2, c3, s3, INVERSE
         );
@@ -179,8 +179,8 @@ fn stage_half_compact_aosoa<
 /// One full block `k = 0..s` (`TW_R4_PKT`, or two compact-ROM halves).
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn stage_block_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
-    simd: S,
+fn stage_block_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INVERSE: bool>(
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -195,7 +195,7 @@ fn stage_block_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: 
     #[cfg(not(feature = "compact-fft-rom"))]
     {
         let _ = s;
-        stage_full_packed_aosoa::<S, V, W, INVERSE>(simd, q0, q1, q2, q3, d0, d1, d2, d3, tw);
+        stage_full_packed_aosoa::<I, V, W, INVERSE>(isa, q0, q1, q2, q3, d0, d1, d2, d3, tw);
     }
 
     #[cfg(feature = "compact-fft-rom")]
@@ -203,8 +203,8 @@ fn stage_block_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: 
         let _ = tw;
         let h = s / 2;
         let (h2, s2) = (s, 2 * s);
-        stage_half_compact_aosoa::<S, V, W, false, INVERSE>(
-            simd,
+        stage_half_compact_aosoa::<I, V, W, false, INVERSE>(
+            isa,
             &q0[..h2],
             &q1[..h2],
             &q2[..h2],
@@ -216,8 +216,8 @@ fn stage_block_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: 
             s,
             h,
         );
-        stage_half_compact_aosoa::<S, V, W, true, INVERSE>(
-            simd,
+        stage_half_compact_aosoa::<I, V, W, true, INVERSE>(
+            isa,
             &q0[h2..s2],
             &q1[h2..s2],
             &q2[h2..s2],
@@ -233,8 +233,8 @@ fn stage_block_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: 
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn stage_blocks_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INVERSE: bool>(
-    simd: S,
+fn stage_blocks_half_aosoa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INVERSE: bool>(
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -254,19 +254,19 @@ fn stage_blocks_half_aosoa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
         let (d0, rest) = d_k.split_at_mut(s2);
         let (d1, rest) = rest.split_at_mut(s2);
         let (d2, d3) = rest.split_at_mut(s2);
-        stage_block_aosoa::<S, V, W, INVERSE>(simd, r0_k, r1_k, r2_k, r3_k, d0, d1, d2, d3, s, tw);
+        stage_block_aosoa::<I, V, W, INVERSE>(isa, r0_k, r1_k, r2_k, r3_k, d0, d1, d2, d3, s, tw);
     }
 }
 
 /// General AoSoA-`W` Stockham Radix-4 stage (`s >= 4`) on `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn stockham_r4_stage_aosoa<
-    S: Simd,
-    V: AosoaVec<S, W>,
+    I: Isa,
+    V: AosoaVec<I, W>,
     const W: usize,
     const INVERSE: bool,
 >(
-    simd: S,
+    isa: I,
     src_lo: &[f32],
     src_hi: &[f32],
     dst_lo: &mut [f32],
@@ -282,8 +282,8 @@ pub(super) fn stockham_r4_stage_aosoa<
         let s2 = 2 * s;
         let (d0, d1) = dst_lo[..m].split_at_mut(s2);
         let (d2, d3) = dst_hi[..m].split_at_mut(s2);
-        stage_block_aosoa::<S, V, W, INVERSE>(
-            simd,
+        stage_block_aosoa::<I, V, W, INVERSE>(
+            isa,
             q0,
             q1,
             q2s,
@@ -307,53 +307,53 @@ pub(super) fn stockham_r4_stage_aosoa<
 
     match (W, s) {
         (4, 4) => {
-            let tw = tw_s4(simd);
-            stage_hoist1_half_aosoa::<S, f32x4<S>, 4, INVERSE>(
-                simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw,
+            let tw = tw_s4(isa);
+            stage_hoist1_half_aosoa::<I, I::F32x4, 4, INVERSE>(
+                isa, q0_a, q1_a, q2_a, q3_a, dst_lo, tw,
             );
-            stage_hoist1_half_aosoa::<S, f32x4<S>, 4, INVERSE>(
-                simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw,
+            stage_hoist1_half_aosoa::<I, I::F32x4, 4, INVERSE>(
+                isa, q0_b, q1_b, q2_b, q3_b, dst_hi, tw,
             );
         }
         (4, 8) => {
-            let tw = tw_s8(simd);
-            stage_s8_half_aosoa4::<S, INVERSE>(simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw);
-            stage_s8_half_aosoa4::<S, INVERSE>(simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw);
+            let tw = tw_s8(isa);
+            stage_s8_half_aosoa4::<I, INVERSE>(isa, q0_a, q1_a, q2_a, q3_a, dst_lo, tw);
+            stage_s8_half_aosoa4::<I, INVERSE>(isa, q0_b, q1_b, q2_b, q3_b, dst_hi, tw);
         }
         (8, 4) => {
-            let [c1, s1, c2, s2, c3, s3] = tw_s4(simd);
+            let [c1, s1, c2, s2, c3, s3] = tw_s4(isa);
             let tw = [
-                c1.combine(c1),
-                s1.combine(s1),
-                c2.combine(c2),
-                s2.combine(s2),
-                c3.combine(c3),
-                s3.combine(s3),
+                isa.combine_f32x4(c1, c1),
+                isa.combine_f32x4(s1, s1),
+                isa.combine_f32x4(c2, c2),
+                isa.combine_f32x4(s2, s2),
+                isa.combine_f32x4(c3, c3),
+                isa.combine_f32x4(s3, s3),
             ];
-            stage_s4_half_aosoa8::<S, INVERSE>(simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw);
-            stage_s4_half_aosoa8::<S, INVERSE>(simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw);
+            stage_s4_half_aosoa8::<I, INVERSE>(isa, q0_a, q1_a, q2_a, q3_a, dst_lo, tw);
+            stage_s4_half_aosoa8::<I, INVERSE>(isa, q0_b, q1_b, q2_b, q3_b, dst_hi, tw);
         }
         (8, 8) => {
-            let [[l0, l1, l2, l3, l4, l5], [h0, h1, h2, h3, h4, h5]] = tw_s8(simd);
+            let [[l0, l1, l2, l3, l4, l5], [h0, h1, h2, h3, h4, h5]] = tw_s8(isa);
             let tw = [
-                l0.combine(h0),
-                l1.combine(h1),
-                l2.combine(h2),
-                l3.combine(h3),
-                l4.combine(h4),
-                l5.combine(h5),
+                isa.combine_f32x4(l0, h0),
+                isa.combine_f32x4(l1, h1),
+                isa.combine_f32x4(l2, h2),
+                isa.combine_f32x4(l3, h3),
+                isa.combine_f32x4(l4, h4),
+                isa.combine_f32x4(l5, h5),
             ];
-            stage_hoist1_half_aosoa::<S, f32x8<S>, 8, INVERSE>(
-                simd, q0_a, q1_a, q2_a, q3_a, dst_lo, tw,
+            stage_hoist1_half_aosoa::<I, I::F32x8, 8, INVERSE>(
+                isa, q0_a, q1_a, q2_a, q3_a, dst_lo, tw,
             );
-            stage_hoist1_half_aosoa::<S, f32x8<S>, 8, INVERSE>(
-                simd, q0_b, q1_b, q2_b, q3_b, dst_hi, tw,
+            stage_hoist1_half_aosoa::<I, I::F32x8, 8, INVERSE>(
+                isa, q0_b, q1_b, q2_b, q3_b, dst_hi, tw,
             );
         }
         _ => {
             // Spill-free, unified `stage_blocks_half_aosoa` (`KB = 1`, 1 twiddle stream).
-            stage_blocks_half_aosoa::<S, V, W, INVERSE>(simd, q0_a, q1_a, q2_a, q3_a, dst_lo, s);
-            stage_blocks_half_aosoa::<S, V, W, INVERSE>(simd, q0_b, q1_b, q2_b, q3_b, dst_hi, s);
+            stage_blocks_half_aosoa::<I, V, W, INVERSE>(isa, q0_a, q1_a, q2_a, q3_a, dst_lo, s);
+            stage_blocks_half_aosoa::<I, V, W, INVERSE>(isa, q0_b, q1_b, q2_b, q3_b, dst_hi, s);
         }
     }
 }

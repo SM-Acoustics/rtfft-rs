@@ -5,15 +5,15 @@
 
 use super::vec::{AosoaVec, rows, rows_mut};
 use crate::arch_policy::mul_diff;
+use crate::simd::prelude::*;
 #[cfg(not(feature = "compact-fft-rom"))]
 use crate::tables::tw_w1_slices;
 use crate::tables::twiddle_w1_scalar;
-use fearless_simd::Simd;
 
 /// R2C untangling directly from AoSoA-`W` `(z_lo, z_hi)` into split-complex `(spec_re, spec_im)`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
-    simd: S,
+pub(super) fn r2c_untangle_aosoa_simd<I: Isa, V: AosoaVec<I, W>, const W: usize>(
+    isa: I,
     z_lo: &[f32],
     z_hi: &[f32],
     spec_re: &mut [f32],
@@ -33,11 +33,11 @@ pub(super) fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize
     spec_re[half_m] = hi_pkts[0][0][0];
     spec_im[half_m] = -hi_pkts[0][1][0];
 
-    let half_v = V::splat(simd, 0.5);
+    let half_v = V::splat(isa, 0.5);
     let (sp_re_lo, sp_re_hi) = spec_re[..m].split_at_mut(half_m);
     let (sp_im_lo, sp_im_hi) = spec_im[..m].split_at_mut(half_m);
 
-    let (mut cur_re, mut cur_im) = V::ld_pkt(simd, &lo_pkts[0]);
+    let (mut cur_re, mut cur_im) = V::ld_pkt(isa, &lo_pkts[0]);
 
     let pairs = lo_pkts[1..].iter().zip(hi_pkts[1..].iter().rev()).zip(
         sp_re_lo[1..]
@@ -68,13 +68,13 @@ pub(super) fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize
     let tw_iter = 0..;
 
     for (((nxt_p, hi_p), ((or_lo, oi_lo), (or_hi, oi_hi))), tw) in pairs.zip(tw_iter) {
-        let (nxt_re, nxt_im) = V::ld_pkt(simd, nxt_p);
+        let (nxt_re, nxt_im) = V::ld_pkt(isa, nxt_p);
         let a = cur_re.slide_next(nxt_re);
         let b = cur_im.slide_next(nxt_im);
         cur_re = nxt_re;
         cur_im = nxt_im;
 
-        let (c_raw, d_raw) = V::ld_pkt(simd, hi_p);
+        let (c_raw, d_raw) = V::ld_pkt(isa, hi_p);
         let c = c_raw.reverse();
         let d = d_raw.reverse();
 
@@ -84,9 +84,9 @@ pub(super) fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize
         let b_im = half_v * (c - a);
 
         #[cfg(not(feature = "compact-fft-rom"))]
-        let (wc, ws) = (V::from_slice(simd, tw.0), V::from_slice(simd, tw.1));
+        let (wc, ws) = (V::from_slice(isa, tw.0), V::from_slice(isa, tw.1));
         #[cfg(feature = "compact-fft-rom")]
-        let (wc, ws) = V::ld_w1(simd, half_m, 1 + tw * W);
+        let (wc, ws) = V::ld_w1(isa, half_m, 1 + tw * W);
         let wb_re = wc.mul_add(b_re, ws * b_im);
         let wb_im = mul_diff!(wc, b_im, ws, b_re);
 
@@ -128,8 +128,8 @@ pub(super) fn r2c_untangle_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize
 /// Vectorizes the 1-lane carry shift with native `slide` (`ext #12` on NEON) + `stp q`,
 /// eliminating scalar lane extraction inside the inner loop.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usize>(
-    simd: S,
+pub(super) fn c2r_preprocess_aosoa_simd<I: Isa, V: AosoaVec<I, W>, const W: usize>(
+    isa: I,
     spec_re: &[f32],
     spec_im: &[f32],
     dst_lo: &mut [f32],
@@ -146,11 +146,11 @@ pub(super) fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usi
 
     let mut carry = [0.0f32; W];
     carry[W - 1] = inv_n * (spec_re[0] + spec_re[m]);
-    let mut prev_re = V::from_slice(simd, &carry);
+    let mut prev_re = V::from_slice(isa, &carry);
     carry[W - 1] = inv_n * (spec_re[0] - spec_re[m]);
-    let mut prev_im = V::from_slice(simd, &carry);
+    let mut prev_im = V::from_slice(isa, &carry);
 
-    let inv_n_v = V::splat(simd, inv_n);
+    let inv_n_v = V::splat(isa, inv_n);
     let sr_lo = &spec_re[1..half_m];
     let si_lo = &spec_im[1..half_m];
     let sr_hi = &spec_re[half_m + 1..m];
@@ -188,10 +188,10 @@ pub(super) fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usi
     let tw_iter = 0..;
 
     for ((((xr1_s, xi1_s), (xr2_s, xi2_s)), (lo_p, hi_p)), tw) in pairs.zip(tw_iter) {
-        let xr1 = V::from_slice(simd, xr1_s);
-        let xi1 = V::from_slice(simd, xi1_s);
-        let xr2 = V::from_slice(simd, xr2_s).reverse();
-        let xi2 = V::from_slice(simd, xi2_s).reverse();
+        let xr1 = V::from_slice(isa, xr1_s);
+        let xi1 = V::from_slice(isa, xi1_s);
+        let xr2 = V::from_slice(isa, xr2_s).reverse();
+        let xi2 = V::from_slice(isa, xi2_s).reverse();
 
         let e_re = inv_n_v * (xr1 + xr2);
         let e_im = inv_n_v * (xi1 - xi2);
@@ -199,9 +199,9 @@ pub(super) fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usi
         let d_im = inv_n_v * (xi1 + xi2);
 
         #[cfg(not(feature = "compact-fft-rom"))]
-        let (wc, ws) = (V::from_slice(simd, tw.0), V::from_slice(simd, tw.1));
+        let (wc, ws) = (V::from_slice(isa, tw.0), V::from_slice(isa, tw.1));
         #[cfg(feature = "compact-fft-rom")]
-        let (wc, ws) = V::ld_w1(simd, half_m, 1 + tw * W);
+        let (wc, ws) = V::ld_w1(isa, half_m, 1 + tw * W);
         let o_re = mul_diff!(wc, d_re, ws, d_im);
         let o_im = wc.mul_add(d_im, ws * d_re);
 
@@ -220,8 +220,8 @@ pub(super) fn c2r_preprocess_aosoa_simd<S: Simd, V: AosoaVec<S, W>, const W: usi
 
     let last_lo = &mut lo_pkts[np - 1];
     let first_hi = &mut hi_pkts[0];
-    last_lo[0][0] = prev_re[W - 1];
-    last_lo[1][0] = prev_im[W - 1];
+    last_lo[0][0] = prev_re.to_array()[W - 1];
+    last_lo[1][0] = prev_im.to_array()[W - 1];
     first_hi[0][0] = inv_m * spec_re[half_m];
     first_hi[1][0] = -inv_m * spec_im[half_m];
 

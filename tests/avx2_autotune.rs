@@ -122,7 +122,7 @@ fn avx2_wide_contract_and_oracle() {
         Ok(b) => {
             assert!(b.is_simd());
             assert!(b.is_avx2_wide());
-            assert_eq!(b.name(), "fearless_simd::Avx2+FMA(AoSoA-8)");
+            assert_eq!(b.name(), "avx2+fma(aosoa-8)");
             verify_backend_all_sizes(b);
         }
         Err(err) => assert_eq!(err, FftError::BackendUnavailable),
@@ -144,7 +144,7 @@ fn auto_respects_avx2_wide_feature_flag() {
     assert!(!auto.is_avx2_wide());
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        if auto.level().as_avx512().is_none() && auto.level().as_avx2().is_some() {
+        if auto.is_simd() && auto.native_f32_lanes() == 8 {
             assert_eq!(auto.is_avx2_wide(), cfg!(feature = "avx2-wide"));
         } else {
             assert!(!auto.is_avx2_wide());

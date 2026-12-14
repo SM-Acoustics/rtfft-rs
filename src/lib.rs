@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! `rtfft`: allocation-free, `#![no_std]`, `#![forbid(unsafe_code)]` FFT engine covering
-//! `f32` / `f64` SIMD (`fearless_simd`) and FPU-free fixed-point block-floating-point `Q1.31`
+//! `f32` / `f64` SIMD (the vendor-neutral `rtcore_dsp::simd` port) and FPU-free fixed-point block-floating-point `Q1.31`
 //! (`q31`) / `Q1.15` (`q15`) across 1D RFFT/CFFT (power-of-two, 5-smooth mixed-radix, and
 //! Bluestein arbitrary/prime lengths) plus separable 2D/3D transforms.
 //!
-//! Extracted from [`rtconv-simd`](https://github.com/SM-Acoustics/rtconv-simd) so real-time
+//! Extracted from [`rtconv-isa`](https://github.com/SM-Acoustics/rtconv-isa) so real-time
 //! audio, embedded DSP, FPU-less microcontrollers, scientific computing, and spectral
 //! applications share one verified FFT foundation without mandatory heap allocation.
 //!
@@ -24,7 +24,7 @@
 //! - FPU-free `q31` (`2,052 B` ROM) and `q15` (`1,026 B` ROM): power-of-two RFFT/CFFT
 //!   (`N = 64 ..= 2048` / `4 ..= 2048`), 5-smooth mixed-radix, Bluestein arbitrary-N, and
 //!   per-pencil BFP 2D/3D transforms. With `--no-default-features --features q31` (or `q15`),
-//!   zero `fearless_simd`, `libm`, `f32`, `f64`, or soft-float symbols are compiled.
+//!   zero SIMD-backend, `libm`, `f32`, `f64`, or soft-float symbols are compiled.
 //! - Under `std` + `f32`: `Backend::auto()` performs runtime CPU feature detection and
 //!   `Backend::auto_tuned()` runs a single cached `OnceLock` `N = 1024` micro-probe on AVX2
 //!   hosts to select AoSoA-4 vs AoSoA-8 automatically.
@@ -68,6 +68,8 @@ pub mod q15;
 pub mod q31;
 #[cfg(feature = "f32")]
 pub mod rt_fft;
+#[cfg(any(feature = "f32", feature = "f64"))]
+mod simd;
 #[cfg(feature = "f32")]
 mod tables;
 #[cfg(any(feature = "f32", feature = "f64"))]
@@ -101,8 +103,6 @@ pub use cfft::CfftF32Plan;
 pub use error::FftError;
 #[cfg(feature = "f64")]
 pub use f64_fft::{CfftF64Plan, RtFftF64Plan};
-#[cfg(any(feature = "f32", feature = "f64"))]
-pub use fearless_simd::Level;
 #[cfg(feature = "f32")]
 pub use fft::FftEngine;
 pub use fft::FftSize;
@@ -139,83 +139,84 @@ pub mod __internal_bench {
         rfft_forward_aosoa4, rfft_forward_aosoa8, rfft_inverse_aosoa4, rfft_inverse_aosoa8,
     };
     use crate::engines::soa_wide::{rfft_forward_soa_wide, rfft_inverse_soa_wide};
-    use fearless_simd::Simd;
+    pub use rtcore_dsp::Backend as CoreBackend;
+    pub use rtcore_dsp::simd::{Isa, Kernel};
 
     /// Benchmarks the wide SoA forward kernel (AVX-512 `N < 4096`) under an active SIMD context.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn soa_wide_forward<S: Simd>(
-        simd: S,
+    pub fn soa_wide_forward<I: Isa>(
+        isa: I,
         time_in: &[f32],
         spec_re: &mut [f32],
         spec_im: &mut [f32],
         scratch: &mut [f32],
         m: usize,
     ) {
-        rfft_forward_soa_wide(simd, time_in, spec_re, spec_im, scratch, m);
+        rfft_forward_soa_wide(isa, time_in, spec_re, spec_im, scratch, m);
     }
 
     /// Benchmarks the wide SoA inverse kernel under an active SIMD context.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn soa_wide_inverse<S: Simd>(
-        simd: S,
+    pub fn soa_wide_inverse<I: Isa>(
+        isa: I,
         spec_re: &[f32],
         spec_im: &[f32],
         time_out: &mut [f32],
         scratch: &mut [f32],
         m: usize,
     ) {
-        rfft_inverse_soa_wide(simd, spec_re, spec_im, time_out, scratch, m);
+        rfft_inverse_soa_wide(isa, spec_re, spec_im, time_out, scratch, m);
     }
 
     /// Benchmarks internal AoSoA-4 forward kernel directly under an active SIMD context.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn aosoa4_forward<S: Simd>(
-        simd: S,
+    pub fn aosoa4_forward<I: Isa>(
+        isa: I,
         time_in: &[f32],
         spec_re: &mut [f32],
         spec_im: &mut [f32],
         scratch: &mut [f32],
         m: usize,
     ) {
-        rfft_forward_aosoa4(simd, time_in, spec_re, spec_im, scratch, m);
+        rfft_forward_aosoa4(isa, time_in, spec_re, spec_im, scratch, m);
     }
 
     /// Benchmarks internal AoSoA-4 inverse kernel directly under an active SIMD context.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn aosoa4_inverse<S: Simd>(
-        simd: S,
+    pub fn aosoa4_inverse<I: Isa>(
+        isa: I,
         spec_re: &[f32],
         spec_im: &[f32],
         time_out: &mut [f32],
         scratch: &mut [f32],
         m: usize,
     ) {
-        rfft_inverse_aosoa4(simd, spec_re, spec_im, time_out, scratch, m);
+        rfft_inverse_aosoa4(isa, spec_re, spec_im, time_out, scratch, m);
     }
 
     /// Benchmarks internal AoSoA-8 forward kernel directly under an active SIMD context.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn aosoa8_forward<S: Simd>(
-        simd: S,
+    pub fn aosoa8_forward<I: Isa>(
+        isa: I,
         time_in: &[f32],
         spec_re: &mut [f32],
         spec_im: &mut [f32],
         scratch: &mut [f32],
         m: usize,
     ) {
-        rfft_forward_aosoa8(simd, time_in, spec_re, spec_im, scratch, m);
+        rfft_forward_aosoa8(isa, time_in, spec_re, spec_im, scratch, m);
     }
 
     /// Benchmarks internal AoSoA-8 inverse kernel directly under an active SIMD context.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub fn aosoa8_inverse<S: Simd>(
-        simd: S,
+    pub fn aosoa8_inverse<I: Isa>(
+        isa: I,
         spec_re: &[f32],
         spec_im: &[f32],
         time_out: &mut [f32],
         scratch: &mut [f32],
         m: usize,
     ) {
-        rfft_inverse_aosoa8(simd, spec_re, spec_im, time_out, scratch, m);
+        rfft_inverse_aosoa8(isa, spec_re, spec_im, time_out, scratch, m);
     }
 }

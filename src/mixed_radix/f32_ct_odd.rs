@@ -7,7 +7,7 @@
 use super::FloatFactorPlan;
 use super::f32_kernels::{cmul_dir_v, cmul_v, r3_bfly_v, r5_bfly_v};
 use super::trig_float::{ScalarTwRec, anchor_vec_f32, cmul_f64, twiddle_f64_dir};
-use fearless_simd::{Simd, prelude::*};
+use crate::simd::prelude::*;
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn odd_stage_tw<const R: usize, const INV: bool>(
@@ -52,13 +52,13 @@ fn odd_stage_tw<const R: usize, const INV: bool>(
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn odd_stage_width_f32<
-    S: Simd,
-    V: SimdFloat<S, Element = f32>,
+    I: Isa,
+    V: FloatVec<I, Elem = f32>,
     const W: usize,
     const R: usize,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     src_re: &[f32],
     src_im: &[f32],
     dst_re: &mut [f32],
@@ -71,7 +71,7 @@ fn odd_stage_width_f32<
     let ml = m * l;
     let den = (R * l) as u64;
     let mut rec = ScalarTwRec::new(0, 0, 1, den, INV);
-    let z = V::splat(simd, 0.0);
+    let z = V::splat(isa, 0.0);
     for k in 0..l {
         let tw = odd_stage_tw::<R, INV>(k, l, &mut rec, tw_odd);
         if k + 1 < l && tw_odd.is_none() {
@@ -85,20 +85,20 @@ fn odd_stage_width_f32<
                 let mut x = [(z, z); 5];
                 for u in 0..R {
                     let off = i_base + u * ml * n2 + p;
-                    let xr = V::from_slice(simd, &src_re[off..off + W]);
-                    let xi = V::from_slice(simd, &src_im[off..off + W]);
+                    let xr = V::from_slice(isa, &src_re[off..off + W]);
+                    let xi = V::from_slice(isa, &src_im[off..off + W]);
                     x[u] = if u == 0 || k == 0 {
                         (xr, xi)
                     } else {
                         let (wr, wi) = tw[u - 1];
-                        cmul_v::<S, V>(xr, xi, V::splat(simd, wr), V::splat(simd, wi))
+                        cmul_v::<I, V>(xr, xi, V::splat(isa, wr), V::splat(isa, wi))
                     };
                 }
                 let y = if R == 3 {
-                    let [y0, y1, y2] = r3_bfly_v::<S, V, INV>(simd, x[0], x[1], x[2]);
+                    let [y0, y1, y2] = r3_bfly_v::<I, V, INV>(isa, x[0], x[1], x[2]);
                     [y0, y1, y2, z_pair(z), z_pair(z)]
                 } else {
-                    r5_bfly_v::<S, V, INV>(simd, x)
+                    r5_bfly_v::<I, V, INV>(isa, x)
                 };
                 for (u, &(yr, yi)) in y.iter().enumerate().take(R) {
                     let off = o_base + u * l * n2 + p;
@@ -119,13 +119,13 @@ fn z_pair<T: Copy>(z: T) -> (T, T) {
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn step_b_last_width_f32<
-    S: Simd,
-    V: SimdFloat<S, Element = f32>,
+    I: Isa,
+    V: FloatVec<I, Elem = f32>,
     const W: usize,
     const R: usize,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     in_re: Option<&[f32]>,
     in_im: Option<&[f32]>,
     out_re: &mut [f32],
@@ -168,31 +168,31 @@ fn step_b_last_width_f32<
                 if k > 0 {
                     let (br, bi) = anchor_vec_f32::<W>(0, tile, k as u64, n as u64, INV, step1_k);
                     (
-                        V::from_slice(simd, &ar),
-                        V::from_slice(simd, &ai),
-                        V::from_slice(simd, &br),
-                        V::from_slice(simd, &bi),
+                        V::from_slice(isa, &ar),
+                        V::from_slice(isa, &ai),
+                        V::from_slice(isa, &br),
+                        V::from_slice(isa, &bi),
                     )
                 } else {
-                    let z = V::splat(simd, 0.0);
+                    let z = V::splat(isa, 0.0);
                     (
-                        V::from_slice(simd, &ar),
-                        V::from_slice(simd, &ai),
-                        V::splat(simd, 1.0),
+                        V::from_slice(isa, &ar),
+                        V::from_slice(isa, &ai),
+                        V::splat(isa, 1.0),
                         z,
                     )
                 }
             } else {
-                let z = V::splat(simd, 0.0);
-                let one = V::splat(simd, 1.0);
+                let z = V::splat(isa, 0.0);
+                let one = V::splat(isa, 1.0);
                 (one, z, one, z)
             };
             // Materialize SIMD constants *after* anchor calls so no vector registers spill.
-            let z = V::splat(simd, 0.0);
-            let step_wr_v = V::splat(simd, swrr);
-            let step_wi_v = V::splat(simd, swri);
-            let step_wkr_v = V::splat(simd, swkr);
-            let step_wki_v = V::splat(simd, swki);
+            let z = V::splat(isa, 0.0);
+            let step_wr_v = V::splat(isa, swrr);
+            let step_wi_v = V::splat(isa, swri);
+            let step_wkr_v = V::splat(isa, swkr);
+            let step_wki_v = V::splat(isa, swki);
 
             let mut p = tile;
             while p < end {
@@ -201,26 +201,26 @@ fn step_b_last_width_f32<
                     let off = (k + u * l) * n2 + p;
                     let (xr, xi) = match (in_re, in_im) {
                         (Some(sr), Some(si)) => (
-                            V::from_slice(simd, &sr[off..off + W]),
-                            V::from_slice(simd, &si[off..off + W]),
+                            V::from_slice(isa, &sr[off..off + W]),
+                            V::from_slice(isa, &si[off..off + W]),
                         ),
                         _ => (
-                            V::from_slice(simd, &out_re[off..off + W]),
-                            V::from_slice(simd, &out_im[off..off + W]),
+                            V::from_slice(isa, &out_re[off..off + W]),
+                            V::from_slice(isa, &out_im[off..off + W]),
                         ),
                     };
                     x[u] = if u == 0 || k == 0 {
                         (xr, xi)
                     } else {
                         let (wr, wi) = tw_k[u - 1];
-                        cmul_v::<S, V>(xr, xi, V::splat(simd, wr), V::splat(simd, wi))
+                        cmul_v::<I, V>(xr, xi, V::splat(isa, wr), V::splat(isa, wi))
                     };
                 }
                 let y = if R == 3 {
-                    let [y0, y1, y2] = r3_bfly_v::<S, V, INV>(simd, x[0], x[1], x[2]);
+                    let [y0, y1, y2] = r3_bfly_v::<I, V, INV>(isa, x[0], x[1], x[2]);
                     [y0, y1, y2, (z, z), (z, z)]
                 } else {
-                    r5_bfly_v::<S, V, INV>(simd, x)
+                    r5_bfly_v::<I, V, INV>(isa, x)
                 };
 
                 if let Some(ctw) = cross_tw {
@@ -231,9 +231,9 @@ fn step_b_last_width_f32<
                             (yr0, yi0)
                         } else {
                             let cbase = (k1 - 1) * 2 * n2 + p;
-                            let cw_r = V::from_slice(simd, &ctw[cbase..cbase + W]);
-                            let cw_i = V::from_slice(simd, &ctw[cbase + n2..cbase + n2 + W]);
-                            cmul_dir_v::<S, V, INV>(yr0, yi0, cw_r, cw_i)
+                            let cw_r = V::from_slice(isa, &ctw[cbase..cbase + W]);
+                            let cw_i = V::from_slice(isa, &ctw[cbase + n2..cbase + n2 + W]);
+                            cmul_dir_v::<I, V, INV>(yr0, yi0, cw_r, cw_i)
                         };
                         yr.store_slice(&mut out_re[off..off + W]);
                         yi.store_slice(&mut out_im[off..off + W]);
@@ -245,7 +245,7 @@ fn step_b_last_width_f32<
                         let (yr, yi) = if u == 0 && k == 0 {
                             (yr0, yi0)
                         } else {
-                            cmul_v::<S, V>(yr0, yi0, cur_r, cur_i)
+                            cmul_v::<I, V>(yr0, yi0, cur_r, cur_i)
                         };
                         yr.store_slice(&mut out_re[off..off + W]);
                         yi.store_slice(&mut out_im[off..off + W]);
@@ -253,14 +253,14 @@ fn step_b_last_width_f32<
                             if u == 0 && k == 0 {
                                 (cur_r, cur_i) = (wr_s, wi_s);
                             } else {
-                                (cur_r, cur_i) = cmul_v::<S, V>(cur_r, cur_i, wr_s, wi_s);
+                                (cur_r, cur_i) = cmul_v::<I, V>(cur_r, cur_i, wr_s, wi_s);
                             }
                         }
                     }
                     if p + W < end {
-                        (wr_s, wi_s) = cmul_v::<S, V>(wr_s, wi_s, step_wr_v, step_wi_v);
+                        (wr_s, wi_s) = cmul_v::<I, V>(wr_s, wi_s, step_wr_v, step_wi_v);
                         if k > 0 {
-                            (wr_b, wi_b) = cmul_v::<S, V>(wr_b, wi_b, step_wkr_v, step_wki_v);
+                            (wr_b, wi_b) = cmul_v::<I, V>(wr_b, wi_b, step_wkr_v, step_wki_v);
                         }
                     }
                 }
@@ -276,12 +276,12 @@ fn step_b_last_width_f32<
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn run_odd_width_stages<
-    S: Simd,
-    V: SimdFloat<S, Element = f32>,
+    I: Isa,
+    V: FloatVec<I, Elem = f32>,
     const W: usize,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     plan: &FloatFactorPlan,
     in_re: Option<&[f32]>,
     in_im: Option<&[f32]>,
@@ -329,8 +329,8 @@ pub(super) fn run_odd_width_stages<
                         (buf_re, buf_im)
                     };
                     if r == 3 {
-                        step_b_last_width_f32::<S, V, W, 3, INV>(
-                            simd,
+                        step_b_last_width_f32::<I, V, W, 3, INV>(
+                            isa,
                             Some(ir),
                             Some(ii),
                             dr,
@@ -341,8 +341,8 @@ pub(super) fn run_odd_width_stages<
                             cross_tw,
                         );
                     } else {
-                        step_b_last_width_f32::<S, V, W, 5, INV>(
-                            simd,
+                        step_b_last_width_f32::<I, V, W, 5, INV>(
+                            isa,
                             Some(ir),
                             Some(ii),
                             dr,
@@ -362,8 +362,8 @@ pub(super) fn run_odd_width_stages<
                             (scr_re, scr_im, buf_re, buf_im)
                         };
                     if r == 3 {
-                        step_b_last_width_f32::<S, V, W, 3, INV>(
-                            simd,
+                        step_b_last_width_f32::<I, V, W, 3, INV>(
+                            isa,
                             Some(sr),
                             Some(si),
                             dr,
@@ -374,8 +374,8 @@ pub(super) fn run_odd_width_stages<
                             cross_tw,
                         );
                     } else {
-                        step_b_last_width_f32::<S, V, W, 5, INV>(
-                            simd,
+                        step_b_last_width_f32::<I, V, W, 5, INV>(
+                            isa,
                             Some(sr),
                             Some(si),
                             dr,
@@ -394,12 +394,12 @@ pub(super) fn run_odd_width_stages<
                         (buf_re, buf_im)
                     };
                     if r == 3 {
-                        step_b_last_width_f32::<S, V, W, 3, INV>(
-                            simd, None, None, dr, di, l, n2, stage_tw, cross_tw,
+                        step_b_last_width_f32::<I, V, W, 3, INV>(
+                            isa, None, None, dr, di, l, n2, stage_tw, cross_tw,
                         );
                     } else {
-                        step_b_last_width_f32::<S, V, W, 5, INV>(
-                            simd, None, None, dr, di, l, n2, stage_tw, cross_tw,
+                        step_b_last_width_f32::<I, V, W, 5, INV>(
+                            isa, None, None, dr, di, l, n2, stage_tw, cross_tw,
                         );
                     }
                 }
@@ -410,36 +410,36 @@ pub(super) fn run_odd_width_stages<
         match (s_idx == 0, in_re, in_im) {
             (true, Some(ir), Some(ii)) => {
                 if r == 3 {
-                    odd_stage_width_f32::<S, V, W, 3, INV>(
-                        simd, ir, ii, scr_re, scr_im, l, m, n2, stage_tw,
+                    odd_stage_width_f32::<I, V, W, 3, INV>(
+                        isa, ir, ii, scr_re, scr_im, l, m, n2, stage_tw,
                     );
                 } else {
-                    odd_stage_width_f32::<S, V, W, 5, INV>(
-                        simd, ir, ii, scr_re, scr_im, l, m, n2, stage_tw,
+                    odd_stage_width_f32::<I, V, W, 5, INV>(
+                        isa, ir, ii, scr_re, scr_im, l, m, n2, stage_tw,
                     );
                 }
                 active_in_buf = false;
             }
             _ if active_in_buf => {
                 if r == 3 {
-                    odd_stage_width_f32::<S, V, W, 3, INV>(
-                        simd, buf_re, buf_im, scr_re, scr_im, l, m, n2, stage_tw,
+                    odd_stage_width_f32::<I, V, W, 3, INV>(
+                        isa, buf_re, buf_im, scr_re, scr_im, l, m, n2, stage_tw,
                     );
                 } else {
-                    odd_stage_width_f32::<S, V, W, 5, INV>(
-                        simd, buf_re, buf_im, scr_re, scr_im, l, m, n2, stage_tw,
+                    odd_stage_width_f32::<I, V, W, 5, INV>(
+                        isa, buf_re, buf_im, scr_re, scr_im, l, m, n2, stage_tw,
                     );
                 }
                 active_in_buf = false;
             }
             _ => {
                 if r == 3 {
-                    odd_stage_width_f32::<S, V, W, 3, INV>(
-                        simd, scr_re, scr_im, buf_re, buf_im, l, m, n2, stage_tw,
+                    odd_stage_width_f32::<I, V, W, 3, INV>(
+                        isa, scr_re, scr_im, buf_re, buf_im, l, m, n2, stage_tw,
                     );
                 } else {
-                    odd_stage_width_f32::<S, V, W, 5, INV>(
-                        simd, scr_re, scr_im, buf_re, buf_im, l, m, n2, stage_tw,
+                    odd_stage_width_f32::<I, V, W, 5, INV>(
+                        isa, scr_re, scr_im, buf_re, buf_im, l, m, n2, stage_tw,
                     );
                 }
                 active_in_buf = true;

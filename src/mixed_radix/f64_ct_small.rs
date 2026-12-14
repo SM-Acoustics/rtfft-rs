@@ -4,20 +4,20 @@
 //! Fused Step C+D (`odd_len` FFTs of size `pow2_len in {2, 4, 8}` + transpose `odd_len x pow2_len
 //! -> pow2_len x odd_len`) in `f64` using `2`-row `f64x2` micro-transposes and vertical R2/R4/R8.
 
+use crate::simd::prelude::*;
 use crate::transpose::transpose_2x2_f64;
 use core::f64::consts::FRAC_1_SQRT_2;
-use fearless_simd::{Simd, f64x2, prelude::*};
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn scale_f64x2<S: Simd, const INV: bool>(v: f64x2<S>, sv: f64x2<S>) -> f64x2<S> {
+fn scale_f64x2<I: Isa, const INV: bool>(v: I::F64x2, sv: I::F64x2) -> I::F64x2 {
     if INV { v * sv } else { v }
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn r4_cols<S: Simd, const INV: bool>(
-    x: [f64x2<S>; 4],
-    y: [f64x2<S>; 4],
-) -> ([f64x2<S>; 4], [f64x2<S>; 4]) {
+fn r4_cols<I: Isa, const INV: bool>(
+    x: [I::F64x2; 4],
+    y: [I::F64x2; 4],
+) -> ([I::F64x2; 4], [I::F64x2; 4]) {
     let (a0r, a0i) = (x[0] + x[2], y[0] + y[2]);
     let (a1r, a1i) = (x[0] - x[2], y[0] - y[2]);
     let (a2r, a2i) = (x[1] + x[3], y[1] + y[3]);
@@ -36,8 +36,8 @@ fn r4_cols<S: Simd, const INV: bool>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn small_r2_fuse<S: Simd, const INV: bool>(
-    simd: S,
+fn small_r2_fuse<I: Isa, const INV: bool>(
+    isa: I,
     src_re: &[f64],
     src_im: &[f64],
     dst_re: &mut [f64],
@@ -46,16 +46,16 @@ fn small_r2_fuse<S: Simd, const INV: bool>(
     scale: f64,
 ) {
     let r2 = odd_len & !1;
-    let sv = f64x2::splat(simd, scale);
+    let sv = I::F64x2::splat(isa, scale);
     let mut r = 0usize;
     while r < r2 {
         let base = r * 2;
-        let a0r = scale_f64x2::<S, INV>(f64x2::from_slice(simd, &src_re[base..base + 2]), sv);
-        let a1r = scale_f64x2::<S, INV>(f64x2::from_slice(simd, &src_re[base + 2..base + 4]), sv);
-        let a0i = scale_f64x2::<S, INV>(f64x2::from_slice(simd, &src_im[base..base + 2]), sv);
-        let a1i = scale_f64x2::<S, INV>(f64x2::from_slice(simd, &src_im[base + 2..base + 4]), sv);
-        let [x0r, x1r] = transpose_2x2_f64([a0r, a1r]);
-        let [x0i, x1i] = transpose_2x2_f64([a0i, a1i]);
+        let a0r = scale_f64x2::<I, INV>(I::F64x2::from_slice(isa, &src_re[base..base + 2]), sv);
+        let a1r = scale_f64x2::<I, INV>(I::F64x2::from_slice(isa, &src_re[base + 2..base + 4]), sv);
+        let a0i = scale_f64x2::<I, INV>(I::F64x2::from_slice(isa, &src_im[base..base + 2]), sv);
+        let a1i = scale_f64x2::<I, INV>(I::F64x2::from_slice(isa, &src_im[base + 2..base + 4]), sv);
+        let [x0r, x1r] = transpose_2x2_f64::<I>([a0r, a1r]);
+        let [x0i, x1i] = transpose_2x2_f64::<I>([a0i, a1i]);
         (x0r + x1r).store_slice(&mut dst_re[r..r + 2]);
         (x0r - x1r).store_slice(&mut dst_re[odd_len + r..odd_len + r + 2]);
         (x0i + x1i).store_slice(&mut dst_im[r..r + 2]);
@@ -74,8 +74,8 @@ fn small_r2_fuse<S: Simd, const INV: bool>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn small_r4_fuse<S: Simd, const INV: bool>(
-    simd: S,
+fn small_r4_fuse<I: Isa, const INV: bool>(
+    isa: I,
     src_re: &[f64],
     src_im: &[f64],
     dst_re: &mut [f64],
@@ -84,19 +84,19 @@ fn small_r4_fuse<S: Simd, const INV: bool>(
     scale: f64,
 ) {
     let r2 = odd_len & !1;
-    let sv = f64x2::splat(simd, scale);
+    let sv = I::F64x2::splat(isa, scale);
     let mut r = 0usize;
     while r < r2 {
         let b = r * 4;
         let ld = |s: &[f64], o: usize| {
-            scale_f64x2::<S, INV>(f64x2::from_slice(simd, &s[b + o..b + o + 2]), sv)
+            scale_f64x2::<I, INV>(I::F64x2::from_slice(isa, &s[b + o..b + o + 2]), sv)
         };
-        let [x0r, x1r] = transpose_2x2_f64([ld(src_re, 0), ld(src_re, 4)]);
-        let [x2r, x3r] = transpose_2x2_f64([ld(src_re, 2), ld(src_re, 6)]);
-        let [x0i, x1i] = transpose_2x2_f64([ld(src_im, 0), ld(src_im, 4)]);
-        let [x2i, x3i] = transpose_2x2_f64([ld(src_im, 2), ld(src_im, 6)]);
+        let [x0r, x1r] = transpose_2x2_f64::<I>([ld(src_re, 0), ld(src_re, 4)]);
+        let [x2r, x3r] = transpose_2x2_f64::<I>([ld(src_re, 2), ld(src_re, 6)]);
+        let [x0i, x1i] = transpose_2x2_f64::<I>([ld(src_im, 0), ld(src_im, 4)]);
+        let [x2i, x3i] = transpose_2x2_f64::<I>([ld(src_im, 2), ld(src_im, 6)]);
         let ([y0r, y1r, y2r, y3r], [y0i, y1i, y2i, y3i]) =
-            r4_cols::<S, INV>([x0r, x1r, x2r, x3r], [x0i, x1i, x2i, x3i]);
+            r4_cols::<I, INV>([x0r, x1r, x2r, x3r], [x0i, x1i, x2i, x3i]);
         for (j, (yr, yi)) in [y0r, y1r, y2r, y3r]
             .into_iter()
             .zip([y0i, y1i, y2i, y3i])
@@ -144,8 +144,8 @@ fn small_r4_fuse<S: Simd, const INV: bool>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn small_r8_fuse<S: Simd, const INV: bool>(
-    simd: S,
+fn small_r8_fuse<I: Isa, const INV: bool>(
+    isa: I,
     src_re: &[f64],
     src_im: &[f64],
     dst_re: &mut [f64],
@@ -154,27 +154,27 @@ fn small_r8_fuse<S: Simd, const INV: bool>(
     scale: f64,
 ) {
     let r2 = odd_len & !1;
-    let sv = f64x2::splat(simd, scale);
-    let c = f64x2::splat(simd, FRAC_1_SQRT_2);
+    let sv = I::F64x2::splat(isa, scale);
+    let c = I::F64x2::splat(isa, FRAC_1_SQRT_2);
     let mut r = 0usize;
     while r < r2 {
         let b = r * 8;
         let ld = |s: &[f64], o: usize| {
-            scale_f64x2::<S, INV>(f64x2::from_slice(simd, &s[b + o..b + o + 2]), sv)
+            scale_f64x2::<I, INV>(I::F64x2::from_slice(isa, &s[b + o..b + o + 2]), sv)
         };
-        let [x0r, x1r] = transpose_2x2_f64([ld(src_re, 0), ld(src_re, 8)]);
-        let [x2r, x3r] = transpose_2x2_f64([ld(src_re, 2), ld(src_re, 10)]);
-        let [x4r, x5r] = transpose_2x2_f64([ld(src_re, 4), ld(src_re, 12)]);
-        let [x6r, x7r] = transpose_2x2_f64([ld(src_re, 6), ld(src_re, 14)]);
-        let [x0i, x1i] = transpose_2x2_f64([ld(src_im, 0), ld(src_im, 8)]);
-        let [x2i, x3i] = transpose_2x2_f64([ld(src_im, 2), ld(src_im, 10)]);
-        let [x4i, x5i] = transpose_2x2_f64([ld(src_im, 4), ld(src_im, 12)]);
-        let [x6i, x7i] = transpose_2x2_f64([ld(src_im, 6), ld(src_im, 14)]);
+        let [x0r, x1r] = transpose_2x2_f64::<I>([ld(src_re, 0), ld(src_re, 8)]);
+        let [x2r, x3r] = transpose_2x2_f64::<I>([ld(src_re, 2), ld(src_re, 10)]);
+        let [x4r, x5r] = transpose_2x2_f64::<I>([ld(src_re, 4), ld(src_re, 12)]);
+        let [x6r, x7r] = transpose_2x2_f64::<I>([ld(src_re, 6), ld(src_re, 14)]);
+        let [x0i, x1i] = transpose_2x2_f64::<I>([ld(src_im, 0), ld(src_im, 8)]);
+        let [x2i, x3i] = transpose_2x2_f64::<I>([ld(src_im, 2), ld(src_im, 10)]);
+        let [x4i, x5i] = transpose_2x2_f64::<I>([ld(src_im, 4), ld(src_im, 12)]);
+        let [x6i, x7i] = transpose_2x2_f64::<I>([ld(src_im, 6), ld(src_im, 14)]);
 
         let ([e0r, e1r, e2r, e3r], [e0i, e1i, e2i, e3i]) =
-            r4_cols::<S, INV>([x0r, x2r, x4r, x6r], [x0i, x2i, x4i, x6i]);
+            r4_cols::<I, INV>([x0r, x2r, x4r, x6r], [x0i, x2i, x4i, x6i]);
         let ([o0r, o1r, o2r, o3r], [o0i, o1i, o2i, o3i]) =
-            r4_cols::<S, INV>([x1r, x3r, x5r, x7r], [x1i, x3i, x5i, x7i]);
+            r4_cols::<I, INV>([x1r, x3r, x5r, x7r], [x1i, x3i, x5i, x7i]);
 
         let (yr, yi) = if !INV {
             let (t1r, t1i) = ((o1r + o1i) * c, (o1i - o1r) * c);
@@ -328,8 +328,8 @@ fn small_r8_fuse<S: Simd, const INV: bool>(
 /// Fuses Step C (`odd_len` FFTs of size `pow2_len in {2, 4, 8}`) and Step D transpose into one pass.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn small_pow2_fuse_f64<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn small_pow2_fuse_f64<I: Isa, const INV: bool>(
+    isa: I,
     src_re: &[f64],
     src_im: &[f64],
     dst_re: &mut [f64],
@@ -339,8 +339,8 @@ pub(crate) fn small_pow2_fuse_f64<S: Simd, const INV: bool>(
     scale: f64,
 ) {
     match pow2_len {
-        2 => small_r2_fuse::<S, INV>(simd, src_re, src_im, dst_re, dst_im, odd_len, scale),
-        4 => small_r4_fuse::<S, INV>(simd, src_re, src_im, dst_re, dst_im, odd_len, scale),
-        _ => small_r8_fuse::<S, INV>(simd, src_re, src_im, dst_re, dst_im, odd_len, scale),
+        2 => small_r2_fuse::<I, INV>(isa, src_re, src_im, dst_re, dst_im, odd_len, scale),
+        4 => small_r4_fuse::<I, INV>(isa, src_re, src_im, dst_re, dst_im, odd_len, scale),
+        _ => small_r8_fuse::<I, INV>(isa, src_re, src_im, dst_re, dst_im, odd_len, scale),
     }
 }

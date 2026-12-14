@@ -3,19 +3,18 @@
 
 //! Wide SoA out-of-place R2C untangling and natural-order C2R preprocessing.
 
-use crate::engines::reverse_f32x4;
+use crate::simd::prelude::*;
 #[cfg(feature = "compact-fft-rom")]
 use crate::tables::load_w1_f32x4;
 #[cfg(not(feature = "compact-fft-rom"))]
 use crate::tables::tw_w1_slices;
 use crate::tables::twiddle_w1_scalar;
-use fearless_simd::{Simd, f32x4, prelude::*};
 
 /// Vectorized out-of-place R2C untangling (`f32x4` + 3-bin scalar tail) using
 /// `chunks_exact(4)` + `rchunks_exact(4)` for bounds-check elision and `fmls`-friendly FMA.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r2c_untangle_simd<S: Simd>(
-    simd: S,
+pub(super) fn r2c_untangle_simd<I: Isa>(
+    isa: I,
     z_re: &[f32],
     z_im: &[f32],
     spec_re: &mut [f32],
@@ -31,7 +30,7 @@ pub(super) fn r2c_untangle_simd<S: Simd>(
     spec_re[half_m] = z_re[half_m];
     spec_im[half_m] = -z_im[half_m];
 
-    let half_v4 = f32x4::splat(simd, 0.5);
+    let half_v4 = I::F32x4::splat(isa, 0.5);
     let (sp_re_lo, sp_re_hi) = spec_re[..m].split_at_mut(half_m);
     let (sp_im_lo, sp_im_hi) = spec_im[..m].split_at_mut(half_m);
     let z_re_lo = &z_re[1..half_m];
@@ -84,25 +83,25 @@ pub(super) fn r2c_untangle_simd<S: Simd>(
                 )
                 .map(|x| (x,))
         {
-            let a = f32x4::from_slice(simd, a_s);
-            let b = f32x4::from_slice(simd, b_s);
-            let c = reverse_f32x4(simd, f32x4::from_slice(simd, c_s));
-            let d = reverse_f32x4(simd, f32x4::from_slice(simd, d_s));
+            let a = I::F32x4::from_slice(isa, a_s);
+            let b = I::F32x4::from_slice(isa, b_s);
+            let c = I::F32x4::from_slice(isa, c_s).reverse();
+            let d = I::F32x4::from_slice(isa, d_s).reverse();
 
             let a_re = half_v4 * (a + c);
             let a_im = half_v4 * (b - d);
             let b_re = half_v4 * (b + d);
             let b_im = half_v4 * (c - a);
 
-            let wc = f32x4::from_slice(simd, wc_s);
-            let ws = f32x4::from_slice(simd, ws_s);
+            let wc = I::F32x4::from_slice(isa, wc_s);
+            let ws = I::F32x4::from_slice(isa, ws_s);
             let wb_re = wc.mul_add(b_re, ws * b_im);
             let wb_im = (-ws).mul_add(b_re, wc * b_im);
 
             (a_re + wb_re).store_slice(or_lo);
             (a_im + wb_im).store_slice(oi_lo);
-            reverse_f32x4(simd, a_re - wb_re).store_slice(or_hi);
-            reverse_f32x4(simd, wb_im - a_im).store_slice(oi_hi);
+            (a_re - wb_re).reverse().store_slice(or_hi);
+            (wb_im - a_im).reverse().store_slice(oi_hi);
         }
     }
 
@@ -139,24 +138,24 @@ pub(super) fn r2c_untangle_simd<S: Simd>(
             .enumerate()
         {
             let k = 1 + idx * 4;
-            let a = f32x4::from_slice(simd, a_s);
-            let b = f32x4::from_slice(simd, b_s);
-            let c = reverse_f32x4(simd, f32x4::from_slice(simd, c_s));
-            let d = reverse_f32x4(simd, f32x4::from_slice(simd, d_s));
+            let a = I::F32x4::from_slice(isa, a_s);
+            let b = I::F32x4::from_slice(isa, b_s);
+            let c = I::F32x4::from_slice(isa, c_s).reverse();
+            let d = I::F32x4::from_slice(isa, d_s).reverse();
 
             let a_re = half_v4 * (a + c);
             let a_im = half_v4 * (b - d);
             let b_re = half_v4 * (b + d);
             let b_im = half_v4 * (c - a);
 
-            let (wc, ws) = load_w1_f32x4(simd, half_m, k);
+            let (wc, ws) = load_w1_f32x4(isa, half_m, k);
             let wb_re = wc.mul_add(b_re, ws * b_im);
             let wb_im = (-ws).mul_add(b_re, wc * b_im);
 
             (a_re + wb_re).store_slice(or_lo);
             (a_im + wb_im).store_slice(oi_lo);
-            reverse_f32x4(simd, a_re - wb_re).store_slice(or_hi);
-            reverse_f32x4(simd, wb_im - a_im).store_slice(oi_hi);
+            (a_re - wb_re).reverse().store_slice(or_hi);
+            (wb_im - a_im).reverse().store_slice(oi_hi);
         }
     }
 
@@ -182,8 +181,8 @@ pub(super) fn r2c_untangle_simd<S: Simd>(
 /// Vectorized natural-order C2R preprocess (no bit-reversal; feeds Stockham inverse FFT)
 /// using `chunks_exact(4)` + `rchunks_exact(4)` for bounds-check elision and `fmls`-friendly FMA.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn c2r_preprocess_natural_simd<S: Simd>(
-    simd: S,
+pub(super) fn c2r_preprocess_natural_simd<I: Isa>(
+    isa: I,
     spec_re: &[f32],
     spec_im: &[f32],
     re: &mut [f32],
@@ -200,7 +199,7 @@ pub(super) fn c2r_preprocess_natural_simd<S: Simd>(
     re[half_m] = inv_m * spec_re[half_m];
     im[half_m] = -inv_m * spec_im[half_m];
 
-    let inv_n_v4 = f32x4::splat(simd, inv_n);
+    let inv_n_v4 = I::F32x4::splat(isa, inv_n);
     let (re_lo_all, re_hi_all) = re[..m].split_at_mut(half_m);
     let (im_lo_all, im_hi_all) = im[..m].split_at_mut(half_m);
     let sr_lo = &spec_re[1..half_m];
@@ -255,25 +254,25 @@ pub(super) fn c2r_preprocess_natural_simd<S: Simd>(
             )
             .map(|x| (x,))
         {
-            let xr1 = f32x4::from_slice(simd, xr1_s);
-            let xi1 = f32x4::from_slice(simd, xi1_s);
-            let xr2 = reverse_f32x4(simd, f32x4::from_slice(simd, xr2_s));
-            let xi2 = reverse_f32x4(simd, f32x4::from_slice(simd, xi2_s));
+            let xr1 = I::F32x4::from_slice(isa, xr1_s);
+            let xi1 = I::F32x4::from_slice(isa, xi1_s);
+            let xr2 = I::F32x4::from_slice(isa, xr2_s).reverse();
+            let xi2 = I::F32x4::from_slice(isa, xi2_s).reverse();
 
             let e_re = inv_n_v4 * (xr1 + xr2);
             let e_im = inv_n_v4 * (xi1 - xi2);
             let d_re = inv_n_v4 * (xr1 - xr2);
             let d_im = inv_n_v4 * (xi1 + xi2);
 
-            let wc = f32x4::from_slice(simd, wc_s);
-            let ws = f32x4::from_slice(simd, ws_s);
+            let wc = I::F32x4::from_slice(isa, wc_s);
+            let ws = I::F32x4::from_slice(isa, ws_s);
             let o_re = (-ws).mul_add(d_im, wc * d_re);
             let o_im = wc.mul_add(d_im, ws * d_re);
 
             (e_re - o_im).store_slice(or_lo);
             (e_im + o_re).store_slice(oi_lo);
-            reverse_f32x4(simd, e_re + o_im).store_slice(or_hi);
-            reverse_f32x4(simd, o_re - e_im).store_slice(oi_hi);
+            (e_re + o_im).reverse().store_slice(or_hi);
+            (o_re - e_im).reverse().store_slice(oi_hi);
         }
     }
 
@@ -310,24 +309,24 @@ pub(super) fn c2r_preprocess_natural_simd<S: Simd>(
             .enumerate()
         {
             let k = 1 + idx * 4;
-            let xr1 = f32x4::from_slice(simd, xr1_s);
-            let xi1 = f32x4::from_slice(simd, xi1_s);
-            let xr2 = reverse_f32x4(simd, f32x4::from_slice(simd, xr2_s));
-            let xi2 = reverse_f32x4(simd, f32x4::from_slice(simd, xi2_s));
+            let xr1 = I::F32x4::from_slice(isa, xr1_s);
+            let xi1 = I::F32x4::from_slice(isa, xi1_s);
+            let xr2 = I::F32x4::from_slice(isa, xr2_s).reverse();
+            let xi2 = I::F32x4::from_slice(isa, xi2_s).reverse();
 
             let e_re = inv_n_v4 * (xr1 + xr2);
             let e_im = inv_n_v4 * (xi1 - xi2);
             let d_re = inv_n_v4 * (xr1 - xr2);
             let d_im = inv_n_v4 * (xi1 + xi2);
 
-            let (wc, ws) = load_w1_f32x4(simd, half_m, k);
+            let (wc, ws) = load_w1_f32x4(isa, half_m, k);
             let o_re = (-ws).mul_add(d_im, wc * d_re);
             let o_im = wc.mul_add(d_im, ws * d_re);
 
             (e_re - o_im).store_slice(or_lo);
             (e_im + o_re).store_slice(oi_lo);
-            reverse_f32x4(simd, e_re + o_im).store_slice(or_hi);
-            reverse_f32x4(simd, o_re - e_im).store_slice(oi_hi);
+            (e_re + o_im).reverse().store_slice(or_hi);
+            (o_re - e_im).reverse().store_slice(oi_hi);
         }
     }
 

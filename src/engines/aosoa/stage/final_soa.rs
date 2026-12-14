@@ -5,13 +5,13 @@
 
 use super::super::vec::{AosoaVec, compute_w3, rows};
 use super::store_soa::{final_soa_small, store_r4_soa};
-use fearless_simd::Simd;
+use crate::simd::prelude::*;
 
 #[cfg(not(feature = "compact-fft-rom"))]
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn final_soa_packed<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV: bool>(
-    simd: S,
+fn final_soa_packed<I: Isa, V: AosoaVec<I, W>, const W: usize, const INV: bool>(
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -56,8 +56,8 @@ fn final_soa_packed<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV: bool>
     for (((((p0, p1), (p2, p3)), ((or0, or1), (or2, or3))), ((oi0, oi1), (oi2, oi3))), tw_p) in
         in_it.zip(r_it).zip(i_it).zip(tw.iter())
     {
-        store_r4_soa::<S, V, W, INV>(
-            simd,
+        store_r4_soa::<I, V, W, INV>(
+            isa,
             p0,
             p1,
             p2,
@@ -70,7 +70,7 @@ fn final_soa_packed<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV: bool>
             oi1,
             oi2,
             oi3,
-            V::ld_tw(simd, tw_p),
+            V::ld_tw(isa, tw_p),
         );
     }
 }
@@ -79,13 +79,13 @@ fn final_soa_packed<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV: bool>
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn final_soa_compact_half<
-    S: Simd,
-    V: AosoaVec<S, W>,
+    I: Isa,
+    V: AosoaVec<I, W>,
     const W: usize,
     const SECOND_HALF: bool,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -133,16 +133,16 @@ fn final_soa_compact_half<
         in_it.zip(r_it).zip(i_it).enumerate()
     {
         let off = idx * W;
-        let (c1, s1) = V::ld_w1(simd, s, if !SECOND_HALF { off } else { h + off });
-        let (c2b, s2b) = V::ld_w1(simd, h, off);
+        let (c1, s1) = V::ld_w1(isa, s, if !SECOND_HALF { off } else { h + off });
+        let (c2b, s2b) = V::ld_w1(isa, h, off);
         let (c2, s2) = if !SECOND_HALF {
             (c2b, s2b)
         } else {
             (-s2b, c2b)
         };
         let (c3, s3) = compute_w3!(c1, s1, c2, s2);
-        store_r4_soa::<S, V, W, INV>(
-            simd,
+        store_r4_soa::<I, V, W, INV>(
+            isa,
             p0,
             p1,
             p2,
@@ -164,13 +164,13 @@ fn final_soa_compact_half<
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn final_soa_w1_half<
-    S: Simd,
-    V: AosoaVec<S, W>,
+    I: Isa,
+    V: AosoaVec<I, W>,
     const W: usize,
     const SECOND_HALF: bool,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -232,16 +232,16 @@ fn final_soa_w1_half<
         ((c1s, s1s), (c2s, s2s)),
     ) in in_it.zip(r_it).zip(i_it).zip(tw1.zip(tw2))
     {
-        let (c1, s1) = (V::from_slice(simd, c1s), V::from_slice(simd, s1s));
-        let (c2b, s2b) = (V::from_slice(simd, c2s), V::from_slice(simd, s2s));
+        let (c1, s1) = (V::from_slice(isa, c1s), V::from_slice(isa, s1s));
+        let (c2b, s2b) = (V::from_slice(isa, c2s), V::from_slice(isa, s2s));
         let (c2, s2) = if !SECOND_HALF {
             (c2b, s2b)
         } else {
             (-s2b, c2b)
         };
         let (c3, s3) = compute_w3!(c1, s1, c2, s2);
-        store_r4_soa::<S, V, W, INV>(
-            simd,
+        store_r4_soa::<I, V, W, INV>(
+            isa,
             p0,
             p1,
             p2,
@@ -264,12 +264,12 @@ fn final_soa_w1_half<
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stockham_r4_final_soa_aosoa<
-    S: Simd,
-    V: AosoaVec<S, W>,
+    I: Isa,
+    V: AosoaVec<I, W>,
     const W: usize,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     src_lo: &[f32],
     src_hi: &[f32],
     out_re: &mut [f32],
@@ -288,14 +288,14 @@ pub(crate) fn stockham_r4_final_soa_aosoa<
     let (i2, i3) = rest.split_at_mut(s);
 
     if s == 4 || (s == 8 && W == 4) {
-        final_soa_small::<S, INV>(simd, q0, q1, q2, q3, r0, r1, r2, r3, i0, i1, i2, i3, s);
+        final_soa_small::<I, INV>(isa, q0, q1, q2, q3, r0, r1, r2, r3, i0, i1, i2, i3, s);
         return;
     }
 
     #[cfg(not(feature = "compact-fft-rom"))]
     if s <= 2048 {
-        final_soa_packed::<S, V, W, INV>(
-            simd,
+        final_soa_packed::<I, V, W, INV>(
+            isa,
             q0,
             q1,
             q2,
@@ -326,12 +326,12 @@ pub(crate) fn stockham_r4_final_soa_aosoa<
         let (i1a, i1b) = i1.split_at_mut(h);
         let (i2a, i2b) = i2.split_at_mut(h);
         let (i3a, i3b) = i3.split_at_mut(h);
-        final_soa_w1_half::<S, V, W, false, INV>(
-            simd, q0a, q1a, q2a, q3a, r0a, r1a, r2a, r3a, i0a, i1a, i2a, i3a, cos1, sin1, cos2,
+        final_soa_w1_half::<I, V, W, false, INV>(
+            isa, q0a, q1a, q2a, q3a, r0a, r1a, r2a, r3a, i0a, i1a, i2a, i3a, cos1, sin1, cos2,
             sin2, h,
         );
-        final_soa_w1_half::<S, V, W, true, INV>(
-            simd,
+        final_soa_w1_half::<I, V, W, true, INV>(
+            isa,
             q0b,
             q1b,
             q2b,
@@ -366,11 +366,11 @@ pub(crate) fn stockham_r4_final_soa_aosoa<
         let (i1a, i1b) = i1.split_at_mut(h);
         let (i2a, i2b) = i2.split_at_mut(h);
         let (i3a, i3b) = i3.split_at_mut(h);
-        final_soa_compact_half::<S, V, W, false, INV>(
-            simd, q0a, q1a, q2a, q3a, r0a, r1a, r2a, r3a, i0a, i1a, i2a, i3a, s, h,
+        final_soa_compact_half::<I, V, W, false, INV>(
+            isa, q0a, q1a, q2a, q3a, r0a, r1a, r2a, r3a, i0a, i1a, i2a, i3a, s, h,
         );
-        final_soa_compact_half::<S, V, W, true, INV>(
-            simd, q0b, q1b, q2b, q3b, r0b, r1b, r2b, r3b, i0b, i1b, i2b, i3b, s, h,
+        final_soa_compact_half::<I, V, W, true, INV>(
+            isa, q0b, q1b, q2b, q3b, r0b, r1b, r2b, r3b, i0b, i1b, i2b, i3b, s, h,
         );
     }
 }

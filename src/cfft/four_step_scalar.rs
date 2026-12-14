@@ -4,6 +4,7 @@
 //! Shared Bailey Four-Step scalar numeric trait, aliasing-free `Step1Io`, and scalar
 //! single-transpose Step 1+2 kernel (`I_{n2} ⊗ DFT_{n1}` + fused twiddles).
 
+use crate::simd::prelude::*;
 #[cfg(feature = "f32")]
 use crate::tables::{FRAC_1_SQRT_2_F32, twiddle_w1_scalar};
 #[cfg(feature = "f32")]
@@ -11,7 +12,6 @@ use crate::two_table::twiddle_pow2_f32;
 #[cfg(feature = "f64")]
 use crate::two_table::{FRAC_1_SQRT_2_F64, twiddle_pow2_f64};
 use core::ops::{Add, Mul, Sub};
-use fearless_simd::{Simd, prelude::*};
 
 /// Scalar numeric operations shared by `f32` and `f64` Four-Step Step 1 kernels.
 pub(crate) trait FourStepFloat:
@@ -111,26 +111,26 @@ pub(crate) enum Step1Io<'a, F> {
 
 impl<F: FourStepFloat> Step1Io<'_, F> {
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(crate) fn ld<S: Simd, V: SimdFloat<S, Element = F>>(
+    pub(crate) fn ld<I: Isa, V: FloatVec<I, Elem = F>>(
         &self,
-        simd: S,
+        isa: I,
         off: usize,
         w: usize,
     ) -> (V, V) {
         match self {
             Self::OutOfPlace { in_re, in_im, .. } => (
-                V::from_slice(simd, &in_re[off..off + w]),
-                V::from_slice(simd, &in_im[off..off + w]),
+                V::from_slice(isa, &in_re[off..off + w]),
+                V::from_slice(isa, &in_im[off..off + w]),
             ),
             Self::InPlace { re, im } => (
-                V::from_slice(simd, &re[off..off + w]),
-                V::from_slice(simd, &im[off..off + w]),
+                V::from_slice(isa, &re[off..off + w]),
+                V::from_slice(isa, &im[off..off + w]),
             ),
         }
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(crate) fn st<S: Simd, V: SimdFloat<S, Element = F>>(
+    pub(crate) fn st<I: Isa, V: FloatVec<I, Elem = F>>(
         &mut self,
         off: usize,
         w: usize,

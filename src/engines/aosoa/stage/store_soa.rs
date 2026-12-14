@@ -6,12 +6,12 @@
 
 use super::super::lane4::{tw_s4, tw_s8};
 use super::super::vec::{AosoaVec, Pkt, r4_bfly, rows};
-use fearless_simd::{Simd, f32x4};
+use crate::simd::prelude::*;
 
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn store_r4_soa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV: bool>(
-    simd: S,
+pub(super) fn store_r4_soa<I: Isa, V: AosoaVec<I, W>, const W: usize, const INV: bool>(
+    isa: I,
     p0: &Pkt<W>,
     p1: &Pkt<W>,
     p2: &Pkt<W>,
@@ -27,10 +27,10 @@ pub(super) fn store_r4_soa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
     tw: [V; 6],
 ) {
     let [c1, s1, c2, s2v, c3, s3] = tw;
-    let (x0r, x0i) = V::ld_pkt(simd, p0);
-    let (x1r, x1i) = V::ld_pkt(simd, p1);
-    let (x2r, x2i) = V::ld_pkt(simd, p2);
-    let (x3r, x3i) = V::ld_pkt(simd, p3);
+    let (x0r, x0i) = V::ld_pkt(isa, p0);
+    let (x1r, x1i) = V::ld_pkt(isa, p1);
+    let (x2r, x2i) = V::ld_pkt(isa, p2);
+    let (x3r, x3i) = V::ld_pkt(isa, p3);
     let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
         x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i, c1, s1, c2, s2v, c3, s3, INV
     );
@@ -46,8 +46,8 @@ pub(super) fn store_r4_soa<S: Simd, V: AosoaVec<S, W>, const W: usize, const INV
 
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn final_soa_small<S: Simd, const INV: bool>(
-    simd: S,
+pub(super) fn final_soa_small<I: Isa, const INV: bool>(
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -63,8 +63,8 @@ pub(super) fn final_soa_small<S: Simd, const INV: bool>(
     s: usize,
 ) {
     if s == 4 {
-        store_r4_soa::<S, f32x4<S>, 4, INV>(
-            simd,
+        store_r4_soa::<I, I::F32x4, 4, INV>(
+            isa,
             &rows::<4, 2>(q0)[0],
             &rows::<4, 2>(q1)[0],
             &rows::<4, 2>(q2)[0],
@@ -77,14 +77,14 @@ pub(super) fn final_soa_small<S: Simd, const INV: bool>(
             &mut i1.as_chunks_mut::<4>().0[0],
             &mut i2.as_chunks_mut::<4>().0[0],
             &mut i3.as_chunks_mut::<4>().0[0],
-            tw_s4(simd),
+            tw_s4(isa),
         );
         return;
     }
 
-    for (idx, tw) in tw_s8(simd).into_iter().enumerate() {
-        store_r4_soa::<S, f32x4<S>, 4, INV>(
-            simd,
+    for (idx, tw) in tw_s8(isa).into_iter().enumerate() {
+        store_r4_soa::<I, I::F32x4, 4, INV>(
+            isa,
             &rows::<4, 2>(q0)[idx],
             &rows::<4, 2>(q1)[idx],
             &rows::<4, 2>(q2)[idx],

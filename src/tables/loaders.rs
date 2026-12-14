@@ -4,7 +4,7 @@
 //! Twiddle ROM slice, packet, and quarter-wave lookup helpers.
 
 use super::*;
-use fearless_simd::{Simd, f32x4, f32x8, prelude::*};
+use crate::simd::prelude::*;
 
 /// Contiguous first-quadrant `(cos, sin)` slices of length `stage_s` for `W_{4*stage_s}^k`
 /// (`k = 0..stage_s`, `stage_s` a power of two in `4..=4096`).
@@ -44,12 +44,12 @@ pub(crate) fn twiddle_w1_scalar(stage_s: usize, k: usize) -> (f32, f32) {
     }
 }
 
-/// Loads `S::f32s::LEN` consecutive first-quadrant `(cos, sin)` twiddles for `W_{4*stage_s}^k`
-/// starting at `k` (`k + S::f32s::LEN <= stage_s`).
+/// Loads `I::F32::LANES` consecutive first-quadrant `(cos, sin)` twiddles for `W_{4*stage_s}^k`
+/// starting at `k` (`k + I::F32::LANES <= stage_s`).
 #[cfg(feature = "compact-fft-rom")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn load_w1_vec<S: Simd>(simd: S, stage_s: usize, k: usize) -> (S::f32s, S::f32s) {
-    let lanes = S::f32s::LEN;
+pub(crate) fn load_w1_vec<I: Isa>(isa: I, stage_s: usize, k: usize) -> (I::F32, I::F32) {
+    let lanes = I::F32::LANES;
     let stride = TW_QUARTER / stage_s;
     let mut wr_buf = [0.0f32; 16];
     let mut wi_buf = [0.0f32; 16];
@@ -62,21 +62,21 @@ pub(crate) fn load_w1_vec<S: Simd>(simd: S, stage_s: usize, k: usize) -> (S::f32
         l += 1;
     }
     (
-        S::f32s::from_slice(simd, &wr_buf[..lanes]),
-        S::f32s::from_slice(simd, &wi_buf[..lanes]),
+        I::F32::from_slice(isa, &wr_buf[..lanes]),
+        I::F32::from_slice(isa, &wi_buf[..lanes]),
     )
 }
 
 /// Loads 4 consecutive first-quadrant `(cos, sin)` twiddles for `W_{4*stage_s}^k`
 /// starting at `k` (`k + 4 <= stage_s`).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn load_w1_f32x4<S: Simd>(simd: S, stage_s: usize, k: usize) -> (f32x4<S>, f32x4<S>) {
+pub(crate) fn load_w1_f32x4<I: Isa>(isa: I, stage_s: usize, k: usize) -> (I::F32x4, I::F32x4) {
     #[cfg(not(feature = "compact-fft-rom"))]
     {
         let off = (stage_s - 4) + k;
         (
-            f32x4::from_slice(simd, &TW_W1_COS.0[off..off + 4]),
-            f32x4::from_slice(simd, &TW_W1_SIN.0[off..off + 4]),
+            I::F32x4::from_slice(isa, &TW_W1_COS.0[off..off + 4]),
+            I::F32x4::from_slice(isa, &TW_W1_SIN.0[off..off + 4]),
         )
     }
     #[cfg(feature = "compact-fft-rom")]
@@ -98,26 +98,29 @@ pub(crate) fn load_w1_f32x4<S: Simd>(simd: S, stage_s: usize, k: usize) -> (f32x
             TW_COS_Q[TW_QUARTER - idx2],
             TW_COS_Q[TW_QUARTER - idx3],
         ];
-        (f32x4::from_slice(simd, &wr), f32x4::from_slice(simd, &wi))
+        (
+            I::F32x4::from_slice(isa, &wr),
+            I::F32x4::from_slice(isa, &wi),
+        )
     }
 }
 
 /// Loads 8 consecutive first-quadrant `(cos, sin)` twiddles for `W_{4*stage_s}^k`
 /// starting at `k` (`k + 8 <= stage_s`).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn load_w1_f32x8<S: Simd>(simd: S, stage_s: usize, k: usize) -> (f32x8<S>, f32x8<S>) {
+pub(crate) fn load_w1_f32x8<I: Isa>(isa: I, stage_s: usize, k: usize) -> (I::F32x8, I::F32x8) {
     #[cfg(not(feature = "compact-fft-rom"))]
     {
         let off = (stage_s - 4) + k;
         (
-            f32x8::from_slice(simd, &TW_W1_COS.0[off..off + 8]),
-            f32x8::from_slice(simd, &TW_W1_SIN.0[off..off + 8]),
+            I::F32x8::from_slice(isa, &TW_W1_COS.0[off..off + 8]),
+            I::F32x8::from_slice(isa, &TW_W1_SIN.0[off..off + 8]),
         )
     }
     #[cfg(feature = "compact-fft-rom")]
     {
-        let (c0, s0) = load_w1_f32x4(simd, stage_s, k);
-        let (c1, s1) = load_w1_f32x4(simd, stage_s, k + 4);
-        (c0.combine(c1), s0.combine(s1))
+        let (c0, s0) = load_w1_f32x4(isa, stage_s, k);
+        let (c1, s1) = load_w1_f32x4(isa, stage_s, k + 4);
+        (isa.combine_f32x4(c0, c1), isa.combine_f32x4(s0, s1))
     }
 }

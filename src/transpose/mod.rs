@@ -17,33 +17,33 @@ pub(crate) use f64_impl::{transpose_2x2_f64, transpose_tiled_f64, transpose_tile
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fearless_simd::{Level, dispatch};
     extern crate std;
     use std::vec;
 
     #[test]
     fn transpose_tiled_matches_scalar_all_edge_shapes() {
-        let level = Level::try_detect().unwrap_or(Level::baseline());
-        dispatch!(level, simd => {
+        crate::simd::for_each_isa!(|isa| {
             for rows in 1usize..=19 {
                 for cols in 1usize..=35 {
                     let n = rows * cols;
                     #[cfg(feature = "f32")]
                     {
-                        let src: std::vec::Vec<f32> = (0..n).map(|i| (i as f32) * 0.25 - 3.0).collect();
+                        let src: std::vec::Vec<f32> =
+                            (0..n).map(|i| (i as f32) * 0.25 - 3.0).collect();
                         let mut exp = vec![f32::NAN; n];
                         let mut got = vec![f32::NAN; n];
                         transpose_tiled_f32_scalar(&src, &mut exp, rows, cols);
-                        transpose_tiled_f32(simd, &src, &mut got, rows, cols);
+                        transpose_tiled_f32(isa, &src, &mut got, rows, cols);
                         assert_eq!(got, exp, "f32 transpose mismatch at {rows}x{cols}");
                     }
                     #[cfg(feature = "f64")]
                     {
-                        let src: std::vec::Vec<f64> = (0..n).map(|i| (i as f64) * 0.25 - 3.0).collect();
+                        let src: std::vec::Vec<f64> =
+                            (0..n).map(|i| (i as f64) * 0.25 - 3.0).collect();
                         let mut exp = vec![f64::NAN; n];
                         let mut got = vec![f64::NAN; n];
                         transpose_tiled_f64_scalar(&src, &mut exp, rows, cols);
-                        transpose_tiled_f64(simd, &src, &mut got, rows, cols);
+                        transpose_tiled_f64(isa, &src, &mut got, rows, cols);
                         assert_eq!(got, exp, "f64 transpose mismatch at {rows}x{cols}");
                     }
                 }

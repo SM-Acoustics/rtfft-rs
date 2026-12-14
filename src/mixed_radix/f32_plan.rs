@@ -10,7 +10,7 @@ use crate::mixed_radix::f32_ct::{
     init_twiddle_buf_f32, mixed_ct_large_f32_simd, mixed_ct_other_f32_simd, mixed_ct_small_f32_simd,
 };
 use crate::mixed_radix::f32_scalar::mixed_cfft_f32_scalar_in_place;
-use fearless_simd::dispatch;
+use crate::simd::prelude::*;
 
 #[inline]
 pub(super) fn check_buf(actual: usize, expected: usize) -> Result<(), FftError> {
@@ -61,24 +61,61 @@ pub(super) fn run_cfft_f32_opt(
             Some((ir, ii)) => (Some(ir), Some(ii)),
             None => (None, None),
         };
+        backend.dispatch(MixedCtF32Kernel {
+            use_w8,
+            plan,
+            in_re,
+            in_im,
+            re,
+            im,
+            scr_re,
+            scr_im,
+            tw_buf,
+            inv,
+        });
+    }
+}
+
+/// Mixed-radix Cooley-Tukey pipeline on the dispatched instruction set.
+struct MixedCtF32Kernel<'a> {
+    use_w8: bool,
+    plan: &'a FloatFactorPlan,
+    in_re: Option<&'a [f32]>,
+    in_im: Option<&'a [f32]>,
+    re: &'a mut [f32],
+    im: &'a mut [f32],
+    scr_re: &'a mut [f32],
+    scr_im: &'a mut [f32],
+    tw_buf: Option<&'a [f32]>,
+    inv: bool,
+}
+
+impl Kernel for MixedCtF32Kernel<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, isa: I) {
+        let Self {
+            use_w8,
+            plan,
+            in_re,
+            in_im,
+            re,
+            im,
+            scr_re,
+            scr_im,
+            tw_buf,
+            inv,
+        } = self;
         if plan.odd_len >= 3 && (16..=8192).contains(&plan.pow2_len) {
-            dispatch!(backend.level(), simd => {
-                mixed_ct_large_f32_simd(
-                    simd, use_w8, plan, in_re, in_im, re, im, scr_re, scr_im, tw_buf, inv,
-                );
-            });
+            mixed_ct_large_f32_simd(
+                isa, use_w8, plan, in_re, in_im, re, im, scr_re, scr_im, tw_buf, inv,
+            );
         } else if plan.odd_len >= 3 && (plan.pow2_len == 4 || plan.pow2_len == 8) {
-            dispatch!(backend.level(), simd => {
-                mixed_ct_small_f32_simd(
-                    simd, plan, in_re, in_im, re, im, scr_re, scr_im, tw_buf, inv,
-                );
-            });
+            mixed_ct_small_f32_simd(isa, plan, in_re, in_im, re, im, scr_re, scr_im, tw_buf, inv);
         } else {
-            dispatch!(backend.level(), simd => {
-                mixed_ct_other_f32_simd(
-                    simd, use_w8, plan, in_re, in_im, re, im, scr_re, scr_im, tw_buf, inv,
-                );
-            });
+            mixed_ct_other_f32_simd(
+                isa, use_w8, plan, in_re, in_im, re, im, scr_re, scr_im, tw_buf, inv,
+            );
         }
     }
 }
