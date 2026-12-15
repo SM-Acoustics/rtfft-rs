@@ -16,6 +16,15 @@ pub struct Backend {
     avx2_wide: bool,
 }
 
+impl From<CoreBackend> for Backend {
+    /// Same as [`Backend::from_core`], so a caller holding an [`rtcore_dsp::Backend`] can write
+    /// `RtFft::with_backend(core.into())`.
+    #[inline]
+    fn from(core: CoreBackend) -> Self {
+        Self::from_core(core)
+    }
+}
+
 impl Backend {
     /// Selects the fastest SIMD backend available via runtime CPU detection (`std` or `wasm32`),
     /// falling back to [`Self::baseline()`] on pure `#![no_std]` targets.
