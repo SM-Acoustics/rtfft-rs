@@ -1,61 +1,68 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! AoSoA-`W` (`f64x2` / `f64x4` / `f64x8`) vector abstraction, Radix-4 butterfly, twiddle loader,
+//! AoSoA-`W` (`I::F64x2` / `I::F64x4` / `I::F64x8`) vector abstraction, Radix-4 butterfly, twiddle loader,
 //! and fused `pass0 -> AoSoA-W` kernels for `f64_fft`.
 
+use crate::simd::prelude::*;
+use crate::split::{lockstep4, lockstep8, parts};
 use crate::two_table::FRAC_1_SQRT_2_F64;
 #[cfg(feature = "compact-fft-rom")]
 use crate::two_table::twiddle_pow2_f64;
-use fearless_simd::{Simd, f64x2, f64x4, f64x8, prelude::*};
 
 /// AoSoA-`W` vector operations in `f64` (`W in {2, 4, 8}`).
-pub(super) trait F64Vec<S: Simd, const W: usize>:
+pub(super) trait F64Vec<I: Isa, const W: usize>:
     Copy
     + core::ops::Add<Output = Self>
     + core::ops::Sub<Output = Self>
     + core::ops::Mul<Output = Self>
     + core::ops::Neg<Output = Self>
 {
-    fn ld(simd: S, src: &[f64]) -> Self;
-    fn st(self, dst: &mut [f64]);
+    fn ld(isa: I, src: &[f64; W]) -> Self;
     fn fmadd(self, a: Self, b: Self) -> Self;
     fn fmsub(self, a: Self, b: Self) -> Self;
-    fn ld_pkt(simd: S, pkt: &[f64]) -> (Self, Self) {
-        (Self::ld(simd, &pkt[..W]), Self::ld(simd, &pkt[W..2 * W]))
-    }
-    fn st_pkt(re: Self, im: Self, pkt: &mut [f64]) {
-        re.st(&mut pkt[..W]);
-        im.st(&mut pkt[W..2 * W]);
-    }
+    /// Loads `src[at..at + W]`, or `None` when `src` is shorter.
+    fn ld_at(isa: I, src: &[f64], at: usize) -> Option<Self>;
+    /// Stores into `dst[at..at + W]`, or `None` (nothing written) when `dst` is shorter.
+    fn st_at(self, dst: &mut [f64], at: usize) -> Option<()>;
+    /// Loads the AoSoA-`W` packet `[re(W), im(W)]` at `pkt[at..]`.
+    fn ld_pkt(isa: I, pkt: &[f64], at: usize) -> Option<(Self, Self)>;
+    /// Stores the AoSoA-`W` packet `[re(W), im(W)]` at `pkt[at..]`.
+    fn st_pkt(re: Self, im: Self, pkt: &mut [f64], at: usize) -> Option<()>;
 }
 
-macro_rules! impl_f64_vec {
-    ($ty:ident, $w:expr) => {
-        impl<S: Simd> F64Vec<S, $w> for $ty<S> {
-            #[cfg_attr(not(debug_assertions), inline(always))]
-            fn ld(simd: S, src: &[f64]) -> Self {
-                Self::from_slice(simd, &src[..$w])
-            }
-            #[cfg_attr(not(debug_assertions), inline(always))]
-            fn st(self, dst: &mut [f64]) {
-                self.store_slice(&mut dst[..$w]);
-            }
-            #[cfg_attr(not(debug_assertions), inline(always))]
-            fn fmadd(self, a: Self, b: Self) -> Self {
-                self.mul_add(a, b)
-            }
-            #[cfg_attr(not(debug_assertions), inline(always))]
-            fn fmsub(self, a: Self, b: Self) -> Self {
-                self.mul_sub(a, b)
-            }
-        }
-    };
+impl<I: Isa, V: FloatVec<I, Elem = f64, Array = [f64; W]>, const W: usize> F64Vec<I, W> for V {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn ld(isa: I, src: &[f64; W]) -> Self {
+        Self::from_slice(isa, src)
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn ld_at(isa: I, src: &[f64], at: usize) -> Option<Self> {
+        Some(Self::split_load(isa, src.get(at..)?)?.0)
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn st_at(self, dst: &mut [f64], at: usize) -> Option<()> {
+        self.split_store(dst.get_mut(at..)?).ok().map(drop)
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn ld_pkt(isa: I, pkt: &[f64], at: usize) -> Option<(Self, Self)> {
+        let (re, rest) = Self::split_load(isa, pkt.get(at..)?)?;
+        Some((re, Self::split_load(isa, rest)?.0))
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn st_pkt(re: Self, im: Self, pkt: &mut [f64], at: usize) -> Option<()> {
+        let rest = re.split_store(pkt.get_mut(at..)?).ok()?;
+        im.split_store(rest).ok().map(drop)
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn fmadd(self, a: Self, b: Self) -> Self {
+        self.mul_add(a, b)
+    }
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    fn fmsub(self, a: Self, b: Self) -> Self {
+        self.mul_sub(a, b)
+    }
 }
-
-impl_f64_vec!(f64x2, 2);
-impl_f64_vec!(f64x4, 4);
-impl_f64_vec!(f64x8, 8);
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn dft4_f64<const INV: bool>(
@@ -141,26 +148,17 @@ pub(super) fn pass0_r4_to_aosoa_f64<const W: usize, const INV: bool>(
 ) {
     let q = n >> 2;
     let half_q = q >> 1;
-    let (r0, rest) = in_re[..n].split_at(q);
-    let (r1, rest) = rest.split_at(q);
-    let (r2, r3) = rest.split_at(q);
-    let (i0, rest) = in_im[..n].split_at(q);
-    let (i1, rest) = rest.split_at(q);
-    let (i2, i3) = rest.split_at(q);
-
-    for half in 0..2 {
-        let off = half * half_q;
-        let dst = if half == 0 {
-            &mut dst_lo[..n]
-        } else {
-            &mut dst_hi[..n]
-        };
-        let (chunks, _) = dst.as_chunks_mut::<8>();
-        for (p_rel, out) in chunks.iter_mut().take(half_q).enumerate() {
-            let p = off + p_rel;
+    let (Some(xr), Some(xi)) = (parts::<_, 4>(in_re, q), parts::<_, 4>(in_im, q)) else {
+        return;
+    };
+    for (off, dst) in [(0, dst_lo), (half_q, dst_hi)] {
+        let src = lockstep4(xr.map(|p| p.iter().skip(off)))
+            .zip(lockstep4(xi.map(|p| p.iter().skip(off))));
+        let dst = dst.as_chunks_mut::<8>().0.iter_mut().take(half_q);
+        for (([r0, r1, r2, r3], [i0, i1, i2, i3]), out) in src.zip(dst) {
             let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = dft4_f64::<INV>(
-                [r0[p] * scale, r1[p] * scale, r2[p] * scale, r3[p] * scale],
-                [i0[p] * scale, i1[p] * scale, i2[p] * scale, i3[p] * scale],
+                [r0 * scale, r1 * scale, r2 * scale, r3 * scale],
+                [i0 * scale, i1 * scale, i2 * scale, i3 * scale],
             );
             write_r4_aosoa::<W>(out, [y0r, y1r, y2r, y3r], [y0i, y1i, y2i, y3i]);
         }
@@ -180,39 +178,20 @@ pub(super) fn pass0_r8_to_aosoa_f64<const W: usize, const INV: bool>(
     let q = n >> 3;
     let half_q = q >> 1;
     let c = FRAC_1_SQRT_2_F64;
-    let (r0, rest) = in_re[..n].split_at(q);
-    let (r1, rest) = rest.split_at(q);
-    let (r2, rest) = rest.split_at(q);
-    let (r3, rest) = rest.split_at(q);
-    let (r4, rest) = rest.split_at(q);
-    let (r5, rest) = rest.split_at(q);
-    let (r6, r7) = rest.split_at(q);
-    let (i0, rest) = in_im[..n].split_at(q);
-    let (i1, rest) = rest.split_at(q);
-    let (i2, rest) = rest.split_at(q);
-    let (i3, rest) = rest.split_at(q);
-    let (i4, rest) = rest.split_at(q);
-    let (i5, rest) = rest.split_at(q);
-    let (i6, i7) = rest.split_at(q);
-
-    for half in 0..2 {
-        let off = half * half_q;
-        let dst = if half == 0 {
-            &mut dst_lo[..n]
-        } else {
-            &mut dst_hi[..n]
-        };
-        let (chunks, _) = dst.as_chunks_mut::<16>();
-        for (p_rel, out) in chunks.iter_mut().take(half_q).enumerate() {
-            let p = off + p_rel;
-            let (e0r, e0i, e1r, e1i, e2r, e2i, e3r, e3i) = dft4_f64::<INV>(
-                [r0[p] * scale, r2[p] * scale, r4[p] * scale, r6[p] * scale],
-                [i0[p] * scale, i2[p] * scale, i4[p] * scale, i6[p] * scale],
-            );
-            let (o0r, o0i, o1r, o1i, o2r, o2i, o3r, o3i) = dft4_f64::<INV>(
-                [r1[p] * scale, r3[p] * scale, r5[p] * scale, r7[p] * scale],
-                [i1[p] * scale, i3[p] * scale, i5[p] * scale, i7[p] * scale],
-            );
+    let (Some(xr), Some(xi)) = (parts::<_, 8>(in_re, q), parts::<_, 8>(in_im, q)) else {
+        return;
+    };
+    for (off, dst) in [(0, dst_lo), (half_q, dst_hi)] {
+        let src = lockstep8(xr.map(|p| p.iter().skip(off)))
+            .zip(lockstep8(xi.map(|p| p.iter().skip(off))));
+        let dst = dst.as_chunks_mut::<16>().0.iter_mut().take(half_q);
+        for ((r, i), out) in src.zip(dst) {
+            let [r0, r1, r2, r3, r4, r5, r6, r7] = r.map(|x| x * scale);
+            let [i0, i1, i2, i3, i4, i5, i6, i7] = i.map(|x| x * scale);
+            let (e0r, e0i, e1r, e1i, e2r, e2i, e3r, e3i) =
+                dft4_f64::<INV>([r0, r2, r4, r6], [i0, i2, i4, i6]);
+            let (o0r, o0i, o1r, o1i, o2r, o2i, o3r, o3i) =
+                dft4_f64::<INV>([r1, r3, r5, r7], [i1, i3, i5, i7]);
             let (t1r, t1i, t2r, t2i, t3r, t3i) = if INV {
                 (
                     (o1r - o1i) * c,
@@ -263,8 +242,8 @@ pub(super) fn pass0_r8_to_aosoa_f64<const W: usize, const INV: bool>(
 /// (`s >= W`): contiguous per-stage ROM rows (default), or two-table products (`compact-fft-rom`).
 #[cfg(not(feature = "compact-fft-rom"))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
-    simd: S,
+pub(super) fn r4_tw_iter<I: Isa, V: F64Vec<I, W>, const W: usize>(
+    isa: I,
     span: usize,
 ) -> impl Iterator<Item = [V; 6]> {
     let [c1, s1, c2, s2, c3, s3] = super::rom::stage_rows(span >> 2);
@@ -275,12 +254,12 @@ pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
         .zip(ch(c3).zip(ch(s3)))
         .map(move |(((c1, s1), (c2, s2)), (c3, s3))| {
             [
-                V::ld(simd, c1),
-                V::ld(simd, s1),
-                V::ld(simd, c2),
-                V::ld(simd, s2),
-                V::ld(simd, c3),
-                V::ld(simd, s3),
+                V::ld(isa, c1),
+                V::ld(isa, s1),
+                V::ld(isa, c2),
+                V::ld(isa, s2),
+                V::ld(isa, c3),
+                V::ld(isa, s3),
             ]
         })
 }
@@ -288,52 +267,37 @@ pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
 /// Compact-ROM [`r4_tw_iter`]: two-table products per lane.
 #[cfg(feature = "compact-fft-rom")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r4_tw_iter<S: Simd, V: F64Vec<S, W>, const W: usize>(
-    simd: S,
+pub(super) fn r4_tw_iter<I: Isa, V: F64Vec<I, W>, const W: usize>(
+    isa: I,
     span: usize,
 ) -> impl Iterator<Item = [V; 6]> {
     (0..span >> 2)
         .step_by(W)
-        .map(move |k| load_r4_tw_f64::<S, V, W>(simd, span, k))
+        .map(move |k| load_r4_tw_f64::<I, V, W>(isa, span, k))
 }
 
 #[cfg(feature = "compact-fft-rom")]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn load_r4_tw_f64<S: Simd, V: F64Vec<S, W>, const W: usize>(
-    simd: S,
+pub(super) fn load_r4_tw_f64<I: Isa, V: F64Vec<I, W>, const W: usize>(
+    isa: I,
     span: usize,
     k: usize,
 ) -> [V; 6] {
-    let mut c1a = [0.0f64; 8];
-    let mut s1a = [0.0f64; 8];
-    let mut c2a = [0.0f64; 8];
-    let mut s2a = [0.0f64; 8];
-    let mut c3a = [0.0f64; 8];
-    let mut s3a = [0.0f64; 8];
-    for l in 0..W {
-        let kl = k + l;
-        let (c1, s1) = twiddle_pow2_f64(span, kl);
-        let (c2, s2) = twiddle_pow2_f64(span, 2 * kl);
-        let (c3, s3) = twiddle_pow2_f64(span, 3 * kl);
-        c1a[l] = c1;
-        s1a[l] = s1;
-        c2a[l] = c2;
-        s2a[l] = s2;
-        c3a[l] = c3;
-        s3a[l] = s3;
-    }
-    [
-        V::ld(simd, &c1a[..W]),
-        V::ld(simd, &s1a[..W]),
-        V::ld(simd, &c2a[..W]),
-        V::ld(simd, &s2a[..W]),
-        V::ld(simd, &c3a[..W]),
-        V::ld(simd, &s3a[..W]),
-    ]
+    // `[cos(m), sin(m)]` lanes of `W^(m (k + l))`, `l = 0..W`.
+    let lanes = |m: usize| {
+        let mut c = [0.0f64; W];
+        let mut s = [0.0f64; W];
+        for (l, (c, s)) in c.iter_mut().zip(s.iter_mut()).enumerate() {
+            (*c, *s) = twiddle_pow2_f64(span, m * (k + l));
+        }
+        (V::ld(isa, &c), V::ld(isa, &s))
+    };
+    let ((c1, s1), (c2, s2), (c3, s3)) = (lanes(1), lanes(2), lanes(3));
+    [c1, s1, c2, s2, c3, s3]
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn r4_bfly_f64<S: Simd, V: F64Vec<S, W>, const W: usize, const INV: bool>(
+pub(super) fn r4_bfly_f64<I: Isa, V: F64Vec<I, W>, const W: usize, const INV: bool>(
     x: [V; 8],
     tw: [V; 6],
 ) -> [V; 8] {

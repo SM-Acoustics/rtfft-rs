@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! Direct AoSoA-8 (`f32x8<S>`) verification on any host against an independent `f64` oracle,
+//! Direct AoSoA-8 (`I::F32x8`) verification on any host against an independent `f64` oracle,
 //! so the AVX2 path is never untested dead code.
 
 extern crate std;
 
 use super::{cfft_aosoa_f32, cfft_aosoa_f32_in_place, rfft_forward_aosoa8, rfft_inverse_aosoa8};
+use crate::simd::prelude::*;
 use core::f64::consts::PI;
-use fearless_simd::{Fallback, Level, Simd, dispatch};
 use std::{println, vec, vec::Vec};
 
 /// Deterministic xorshift64 signal in `[-1, 1)`.
@@ -67,7 +67,7 @@ fn oracle(x: &[f32]) -> (Vec<f64>, Vec<f64>) {
 }
 
 /// Returns `(min forward SNR, min inverse SNR, max Parseval error)` over `N = 64..=16384`.
-fn check_w8<S: Simd>(simd: S) -> (f64, f64, f64) {
+fn check_w8<I: Isa>(isa: I) -> (f64, f64, f64) {
     let (mut fwd_min, mut inv_min, mut parseval_max) = (f64::INFINITY, f64::INFINITY, 0.0f64);
     for log2n in 6..=14 {
         let n = 1usize << log2n;
@@ -79,7 +79,7 @@ fn check_w8<S: Simd>(simd: S) -> (f64, f64, f64) {
         let mut sr = vec![f32::NAN; m + 1];
         let mut si = vec![f32::NAN; m + 1];
         let mut scratch = vec![f32::NAN; n];
-        rfft_forward_aosoa8(simd, &x, &mut sr, &mut si, &mut scratch, m);
+        rfft_forward_aosoa8(isa, &x, &mut sr, &mut si, &mut scratch, m);
         assert!(si[0] == 0.0 && si[m] == 0.0, "N={n}: DC/Nyquist imag not 0");
 
         let (mut sig, mut err, mut e_f) = (0.0f64, 0.0f64, 0.0f64);
@@ -108,7 +108,7 @@ fn check_w8<S: Simd>(simd: S) -> (f64, f64, f64) {
         spec_im[m] = 0.0;
         let mut y = vec![f32::NAN; n];
         scratch.fill(f32::NAN);
-        rfft_inverse_aosoa8(simd, &spec_re, &spec_im, &mut y, &mut scratch, m);
+        rfft_inverse_aosoa8(isa, &spec_re, &spec_im, &mut y, &mut scratch, m);
         let (mut sig, mut err) = (0.0f64, 0.0f64);
         for (&a, &b) in x.iter().zip(&y) {
             sig += f64::from(a).powi(2);
@@ -129,12 +129,13 @@ fn check_w8<S: Simd>(simd: S) -> (f64, f64, f64) {
 
 #[test]
 fn aosoa8_matches_f64_oracle_all_sizes() {
-    let fb = check_w8(Fallback::new());
-    let level = Level::try_detect().unwrap_or(Level::baseline());
-    let best = dispatch!(level, simd => check_w8(simd));
     let rom = crate::RtFft::rom_bytes();
-    println!("AoSoA-8 ROM {rom} B fallback (fwd_snr_min, inv_snr_min, parseval_max) = {fb:?}");
-    println!("AoSoA-8 {level:?} (fwd_snr_min, inv_snr_min, parseval_max) = {best:?}");
+    println!("AoSoA-8 ROM {rom} B");
+    crate::simd::for_each_isa!(|isa| {
+        let lanes = <I::F32 as FloatVec<I>>::LANES;
+        let best = check_w8(isa);
+        println!("AoSoA-8 {lanes}-lane f32 (fwd_snr_min, inv_snr_min, parseval_max) = {best:?}");
+    });
 }
 
 fn cfft_oracle_f64(re_in: &[f32], im_in: &[f32]) -> (Vec<f64>, Vec<f64>) {
@@ -169,8 +170,7 @@ fn cfft_oracle_f64(re_in: &[f32], im_in: &[f32]) -> (Vec<f64>, Vec<f64>) {
 
 #[test]
 fn cfft_aosoa_f32_matches_oracle_w4_and_w8() {
-    let level = Level::try_detect().unwrap_or(Level::baseline());
-    dispatch!(level, simd => {
+    crate::simd::for_each_isa!(|isa| {
         for &use_w8 in &[false, true] {
             for log2n in 4..=14 {
                 let n = 1usize << log2n;
@@ -182,8 +182,17 @@ fn cfft_aosoa_f32_matches_oracle_w4_and_w8() {
                 let mut out_im = vec![f32::NAN; n];
                 let mut sc_lo = vec![f32::NAN; n];
                 let mut sc_hi = vec![f32::NAN; n];
-                cfft_aosoa_f32::<_, false, false>(
-                    simd, use_w8, &in_re, &in_im, &mut out_re, &mut out_im, &mut sc_lo, &mut sc_hi, n, 1.0,
+                cfft_aosoa_f32::<I, false, false>(
+                    isa,
+                    use_w8,
+                    &in_re,
+                    &in_im,
+                    &mut out_re,
+                    &mut out_im,
+                    &mut sc_lo,
+                    &mut sc_hi,
+                    n,
+                    1.0,
                 );
                 let (mut sig, mut err) = (0.0f64, 0.0f64);
                 for k in 0..n {
@@ -192,24 +201,39 @@ fn cfft_aosoa_f32_matches_oracle_w4_and_w8() {
                         + (f64::from(out_im[k]) - ref_im[k]).powi(2);
                 }
                 let snr = 10.0 * (sig / err).log10();
-                assert!(snr > 125.0, "cfft_aosoa fwd W8={use_w8} N={n} SNR={snr:.2} dB");
+                assert!(
+                    snr > 125.0,
+                    "cfft_aosoa fwd W8={use_w8} N={n} SNR={snr:.2} dB"
+                );
 
                 let mut rec_re = vec![f32::NAN; n];
                 let mut rec_im = vec![f32::NAN; n];
                 sc_lo.fill(f32::NAN);
                 sc_hi.fill(f32::NAN);
                 cfft_aosoa_f32::<_, true, true>(
-                    simd, use_w8, &out_re, &out_im, &mut rec_re, &mut rec_im, &mut sc_lo, &mut sc_hi,
-                    n, 1.0 / (n as f32),
+                    isa,
+                    use_w8,
+                    &out_re,
+                    &out_im,
+                    &mut rec_re,
+                    &mut rec_im,
+                    &mut sc_lo,
+                    &mut sc_hi,
+                    n,
+                    1.0 / (n as f32),
                 );
                 let (mut rsig, mut rerr) = (0.0f64, 0.0f64);
                 for k in 0..n {
                     let (ar, ai) = (f64::from(in_re[k]), f64::from(in_im[k]));
                     rsig += ar * ar + ai * ai;
-                    rerr += (f64::from(rec_re[k]) - ar).powi(2) + (f64::from(rec_im[k]) - ai).powi(2);
+                    rerr +=
+                        (f64::from(rec_re[k]) - ar).powi(2) + (f64::from(rec_im[k]) - ai).powi(2);
                 }
                 let rsnr = 10.0 * (rsig / rerr).log10();
-                assert!(rsnr > 125.0, "cfft_aosoa inv W8={use_w8} N={n} SNR={rsnr:.2} dB");
+                assert!(
+                    rsnr > 125.0,
+                    "cfft_aosoa inv W8={use_w8} N={n} SNR={rsnr:.2} dB"
+                );
 
                 // Verify in-place forward + inverse parity (`N = 16..=16384`).
                 let mut ip_re = in_re.clone();
@@ -217,7 +241,7 @@ fn cfft_aosoa_f32_matches_oracle_w4_and_w8() {
                 sc_lo.fill(f32::NAN);
                 sc_hi.fill(f32::NAN);
                 cfft_aosoa_f32_in_place::<_, false, false>(
-                    simd, use_w8, &mut ip_re, &mut ip_im, &mut sc_lo, &mut sc_hi, n, 1.0,
+                    isa, use_w8, &mut ip_re, &mut ip_im, &mut sc_lo, &mut sc_hi, n, 1.0,
                 );
                 let (mut isig, mut ierr) = (0.0f64, 0.0f64);
                 for k in 0..n {
@@ -226,11 +250,14 @@ fn cfft_aosoa_f32_matches_oracle_w4_and_w8() {
                         + (f64::from(ip_im[k]) - ref_im[k]).powi(2);
                 }
                 let isnr = 10.0 * (isig / ierr).log10();
-                assert!(isnr > 125.0, "cfft_aosoa_ip fwd W8={use_w8} N={n} SNR={isnr:.2} dB");
+                assert!(
+                    isnr > 125.0,
+                    "cfft_aosoa_ip fwd W8={use_w8} N={n} SNR={isnr:.2} dB"
+                );
                 sc_lo.fill(f32::NAN);
                 sc_hi.fill(f32::NAN);
                 cfft_aosoa_f32_in_place::<_, true, true>(
-                    simd,
+                    isa,
                     use_w8,
                     &mut ip_re,
                     &mut ip_im,
@@ -243,10 +270,14 @@ fn cfft_aosoa_f32_matches_oracle_w4_and_w8() {
                 for k in 0..n {
                     let (ar, ai) = (f64::from(in_re[k]), f64::from(in_im[k]));
                     risig += ar * ar + ai * ai;
-                    rierr += (f64::from(ip_re[k]) - ar).powi(2) + (f64::from(ip_im[k]) - ai).powi(2);
+                    rierr +=
+                        (f64::from(ip_re[k]) - ar).powi(2) + (f64::from(ip_im[k]) - ai).powi(2);
                 }
                 let risnr = 10.0 * (risig / rierr).log10();
-                assert!(risnr > 125.0, "cfft_aosoa_ip inv W8={use_w8} N={n} SNR={risnr:.2} dB");
+                assert!(
+                    risnr > 125.0,
+                    "cfft_aosoa_ip inv W8={use_w8} N={n} SNR={risnr:.2} dB"
+                );
             }
         }
     });

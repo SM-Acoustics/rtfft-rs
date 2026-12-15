@@ -6,7 +6,7 @@
 
 use super::f64_kernels::{cmul_v, r3_bfly_v, r5_bfly_v};
 use super::trig_float::{ScalarTwRec, cmul_f64};
-use fearless_simd::{Simd, prelude::*};
+use crate::simd::prelude::*;
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn z_pair<T: Copy>(z: T) -> (T, T) {
@@ -46,13 +46,13 @@ pub(super) fn odd_stage_tw<const R: usize, const INV: bool>(
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn odd_stage_width_f64<
-    S: Simd,
-    V: SimdFloat<S, Element = f64>,
+    I: Isa,
+    V: FloatVec<I, Elem = f64>,
     const W: usize,
     const R: usize,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     src_re: &[f64],
     src_im: &[f64],
     dst_re: &mut [f64],
@@ -65,7 +65,7 @@ pub(super) fn odd_stage_width_f64<
     let ml = m * l;
     let den = (R * l) as u64;
     let mut rec = ScalarTwRec::new(0, 0, 1, den, INV);
-    let z = V::splat(simd, 0.0);
+    let z = V::splat(isa, 0.0);
     for k in 0..l {
         let tw = odd_stage_tw::<R, INV>(k, l, &mut rec, tw_odd);
         if k + 1 < l && tw_odd.is_none() {
@@ -79,20 +79,20 @@ pub(super) fn odd_stage_width_f64<
                 let mut x = [(z, z); 5];
                 for u in 0..R {
                     let off = i_base + u * ml * n2 + p;
-                    let xr = V::from_slice(simd, &src_re[off..off + W]);
-                    let xi = V::from_slice(simd, &src_im[off..off + W]);
+                    let xr = V::from_slice(isa, &src_re[off..off + W]);
+                    let xi = V::from_slice(isa, &src_im[off..off + W]);
                     x[u] = if u == 0 || k == 0 {
                         (xr, xi)
                     } else {
                         let (wr, wi) = tw[u - 1];
-                        cmul_v::<S, V>(xr, xi, V::splat(simd, wr), V::splat(simd, wi))
+                        cmul_v::<I, V>(xr, xi, V::splat(isa, wr), V::splat(isa, wi))
                     };
                 }
                 let y = if R == 3 {
-                    let [y0, y1, y2] = r3_bfly_v::<S, V, INV>(simd, x[0], x[1], x[2]);
+                    let [y0, y1, y2] = r3_bfly_v::<I, V, INV>(isa, x[0], x[1], x[2]);
                     [y0, y1, y2, z_pair(z), z_pair(z)]
                 } else {
-                    r5_bfly_v::<S, V, INV>(simd, x)
+                    r5_bfly_v::<I, V, INV>(isa, x)
                 };
                 for (u, &(yr, yi)) in y.iter().enumerate().take(R) {
                     let off = o_base + u * l * n2 + p;

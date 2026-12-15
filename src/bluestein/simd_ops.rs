@@ -7,8 +7,8 @@
 //! pre/post-chirp passes, and uses [`crate::arch_policy::mul_diff`] (`0 fneg` on NEON).
 
 use crate::arch_policy::mul_diff;
+use crate::simd::prelude::*;
 use core::ops::{Add, Mul, Sub};
-use fearless_simd::{Simd, prelude::*};
 
 /// Scalar element trait shared between `f32` and `f64` Bluestein execution kernels.
 pub(crate) trait BluesteinFloat:
@@ -111,13 +111,13 @@ pub(crate) fn post_chirp_scalar<F: BluesteinFloat, const INV: bool>(
 /// Vectorized pre-chirp `a[..n] = conj_if_inv(x[..n]) * w[..n]` + zero-padding `a[n..]`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn pre_chirp_v<
-    S: Simd,
-    V: SimdFloat<S, Element = F>,
+    I: Isa,
+    V: FloatVec<I, Elem = F>,
     F: BluesteinFloat,
     const W: usize,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     re: &[F],
     im: &[F],
     w_re: &[F],
@@ -140,10 +140,10 @@ pub(crate) fn pre_chirp_v<
         .zip(ar_c.iter_mut())
         .zip(ai_c.iter_mut())
     {
-        let xr = V::from_slice(simd, xrc);
-        let xi = V::from_slice(simd, xic);
-        let wr = V::from_slice(simd, wrc);
-        let wi = V::from_slice(simd, wic);
+        let xr = V::from_slice(isa, xrc);
+        let xi = V::from_slice(isa, xic);
+        let wr = V::from_slice(isa, wrc);
+        let wi = V::from_slice(isa, wic);
         let (zr, zi) = if INV {
             (xr.mul_add(wr, xi * wi), mul_diff!(xr, wi, xi, wr))
         } else {
@@ -160,12 +160,12 @@ pub(crate) fn pre_chirp_v<
 /// Vectorized complex spectral product `a *= b`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn spectral_mul_v<
-    S: Simd,
-    V: SimdFloat<S, Element = F>,
+    I: Isa,
+    V: FloatVec<I, Elem = F>,
     F: BluesteinFloat,
     const W: usize,
 >(
-    simd: S,
+    isa: I,
     a_re: &mut [F],
     a_im: &mut [F],
     b_re: &[F],
@@ -181,10 +181,10 @@ pub(crate) fn spectral_mul_v<
         .zip(br_c.iter())
         .zip(bi_c.iter())
     {
-        let ar = V::from_slice(simd, arc);
-        let ai = V::from_slice(simd, aic);
-        let br = V::from_slice(simd, brc);
-        let bi = V::from_slice(simd, bic);
+        let ar = V::from_slice(isa, arc);
+        let ai = V::from_slice(isa, aic);
+        let br = V::from_slice(isa, brc);
+        let bi = V::from_slice(isa, bic);
         mul_diff!(ar, br, ai, bi).store_slice(arc);
         ar.mul_add(bi, ai * br).store_slice(aic);
     }
@@ -195,13 +195,13 @@ pub(crate) fn spectral_mul_v<
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn post_chirp_v<
-    S: Simd,
-    V: SimdFloat<S, Element = F>,
+    I: Isa,
+    V: FloatVec<I, Elem = F>,
     F: BluesteinFloat,
     const W: usize,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     a_re: &[F],
     a_im: &[F],
     w_re: &[F],
@@ -211,8 +211,8 @@ pub(crate) fn post_chirp_v<
     scale: F,
     neg_scale: F,
 ) {
-    let sv = V::splat(simd, scale);
-    let nsv = V::splat(simd, neg_scale);
+    let sv = V::splat(isa, scale);
+    let nsv = V::splat(isa, neg_scale);
     let (ar_c, ar_t) = a_re.as_chunks::<W>();
     let (ai_c, ai_t) = a_im.as_chunks::<W>();
     let (wr_c, wr_t) = w_re.as_chunks::<W>();
@@ -227,10 +227,10 @@ pub(crate) fn post_chirp_v<
         .zip(rc.iter_mut())
         .zip(ic.iter_mut())
     {
-        let cr = V::from_slice(simd, arc);
-        let ci = V::from_slice(simd, aic);
-        let wr = V::from_slice(simd, wrc);
-        let wi = V::from_slice(simd, wic);
+        let cr = V::from_slice(isa, arc);
+        let ci = V::from_slice(isa, aic);
+        let wr = V::from_slice(isa, wrc);
+        let wi = V::from_slice(isa, wic);
         let pr = mul_diff!(cr, wr, ci, wi);
         let pi = cr.mul_add(wi, ci * wr);
         let (zr, zi) = if INV { (pr * sv, pi * nsv) } else { (pr, pi) };
@@ -241,22 +241,22 @@ pub(crate) fn post_chirp_v<
 }
 
 /// Target-feature-preserving CFFT executor trait for single-dispatch Bluestein.
-pub(crate) trait BluesteinCfft<S: Simd, F: BluesteinFloat> {
-    fn exec_ip<const INV: bool>(simd: S, re: &mut [F], im: &mut [F], scratch: &mut [F], l: usize);
+pub(crate) trait BluesteinCfft<I: Isa, F: BluesteinFloat> {
+    fn exec_ip<const INV: bool>(isa: I, re: &mut [F], im: &mut [F], scratch: &mut [F], l: usize);
 }
 
 /// Complete single-dispatch Bluestein execution body shared by `f32` and `f64`.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn bluestein_simd_exec<
-    S: Simd,
-    V: SimdFloat<S, Element = F>,
+    I: Isa,
+    V: FloatVec<I, Elem = F>,
     F: BluesteinFloat,
-    C: BluesteinCfft<S, F>,
+    C: BluesteinCfft<I, F>,
     const W: usize,
     const INV: bool,
 >(
-    simd: S,
+    isa: I,
     re: &mut [F],
     im: &mut [F],
     w_re: &[F],
@@ -271,12 +271,12 @@ pub(crate) fn bluestein_simd_exec<
 ) {
     let n = re.len();
     let l = a_re.len();
-    pre_chirp_v::<S, V, F, W, INV>(simd, re, im, w_re, w_im, a_re, a_im);
-    C::exec_ip::<false>(simd, a_re, a_im, cfft_scr, l);
-    spectral_mul_v::<S, V, F, W>(simd, a_re, a_im, b_re, b_im);
-    C::exec_ip::<true>(simd, a_re, a_im, cfft_scr, l);
-    post_chirp_v::<S, V, F, W, INV>(
-        simd,
+    pre_chirp_v::<I, V, F, W, INV>(isa, re, im, w_re, w_im, a_re, a_im);
+    C::exec_ip::<false>(isa, a_re, a_im, cfft_scr, l);
+    spectral_mul_v::<I, V, F, W>(isa, a_re, a_im, b_re, b_im);
+    C::exec_ip::<true>(isa, a_re, a_im, cfft_scr, l);
+    post_chirp_v::<I, V, F, W, INV>(
+        isa,
         &a_re[..n],
         &a_im[..n],
         w_re,

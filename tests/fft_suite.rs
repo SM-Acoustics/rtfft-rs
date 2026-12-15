@@ -367,3 +367,22 @@ fn error_contracts_reject_invalid_sizes_and_buffers() {
         Err(FftError::InvalidStep)
     );
 }
+
+#[test]
+fn backend_from_core_backend_is_from_core() {
+    for core in [
+        rtcore_dsp::Backend::scalar(),
+        rtcore_dsp::Backend::baseline(),
+        rtcore_dsp::Backend::detect_or_baseline(),
+    ] {
+        let via_into: Backend = core.into();
+        let via_fn = Backend::from_core(core);
+        assert_eq!(via_into.name(), via_fn.name());
+        assert_eq!(via_into.is_scalar(), via_fn.is_scalar());
+        assert_eq!(via_into.is_simd(), via_fn.is_simd());
+        assert_eq!(
+            RtFft::with_backend(core.into()).name(),
+            RtFft::with_backend(via_fn).name()
+        );
+    }
+}

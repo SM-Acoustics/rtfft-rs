@@ -3,85 +3,44 @@
 
 //! One-time safe runtime micro-probe (`OnceLock`) selecting AoSoA-4 vs AoSoA-8 on AVX2 hosts.
 //!
-//! Grounded in FFTW3's empirical planning model (Frigo & Johnson, *Proc. IEEE* 2005):
-//! `fearless_simd::Level::Avx2` covers both split-128-bit cores (AMD Zen 1, where AoSoA-8 loses
-//! `8..28%`) and full-width 256-bit cores (EPYC Zen 3/4/5, Intel Xeon, where AoSoA-8 wins
-//! `8..26%` at `N >= 256`), without exposing CPUID under `#![forbid(unsafe_code)]`.
+//! Grounded in FFTW3's empirical planning model (Frigo & Johnson, *Proc. IEEE* 2005): an
+//! 8-lane `f32` x86 instruction set (AVX2) covers both split-128-bit cores (AMD Zen 1, where
+//! AoSoA-8 loses `8..28%`) and full-width 256-bit cores (EPYC Zen 3/4/5, Intel Xeon, where
+//! AoSoA-8 wins `8..26%` at `N >= 256`), without exposing CPUID under `#![forbid(unsafe_code)]`.
 //! A single cached `N = 1024` roundtrip micro-probe resolves the faster kernel at setup time.
 
 extern crate std;
 
-use fearless_simd::Level;
+use rtcore_dsp::Backend as CoreBackend;
 
-/// Returns `true` if the host runs at `Level::Avx2` (not `Avx512`) and AoSoA-8 beats AoSoA-4
-/// by at least `3%` in a cached `N = 1024` roundtrip micro-probe.
-pub(crate) fn probe_avx2_wide(level: Level) -> bool {
+/// Returns `true` if `core` dispatches to an 8-lane `f32` x86 instruction set (AVX2, not
+/// AVX-512) and AoSoA-8 beats AoSoA-4 by at least `3%` in a cached `N = 1024` roundtrip
+/// micro-probe.
+pub(crate) fn probe_avx2_wide(core: CoreBackend) -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
         use std::sync::OnceLock;
-        if level.as_avx512().is_some() {
+        if core.is_scalar() || core.dispatch(crate::simd::NativeF32Lanes) != 8 {
             return false;
         }
-        let Some(tok) = level.as_avx2() else {
-            return false;
-        };
         static AVX2_WIDE_WINNER: OnceLock<bool> = OnceLock::new();
-        *AVX2_WIDE_WINNER.get_or_init(|| run_avx2_probe(tok))
+        *AVX2_WIDE_WINNER.get_or_init(|| probe::run(core))
     }
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
-        let _ = level;
+        let _ = core;
         false
     }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[fearless_simd_macros::simd]
-fn run_aosoa4_batch<S: fearless_simd::Simd>(
-    simd: S,
-    x: &[f32],
-    sr: &mut [f32],
-    si: &mut [f32],
-    y: &mut [f32],
-    sc: &mut [f32],
-    iters: usize,
-) {
-    use crate::engines::aosoa::{rfft_forward_aosoa4, rfft_inverse_aosoa4};
+mod probe {
+    use super::{CoreBackend, std};
+    use crate::engines::aosoa::{
+        rfft_forward_aosoa4, rfft_forward_aosoa8, rfft_inverse_aosoa4, rfft_inverse_aosoa8,
+    };
+    use crate::simd::prelude::*;
     use std::hint::black_box;
-    const M: usize = 512;
-    for _ in 0..iters {
-        rfft_forward_aosoa4(simd, x, sr, si, sc, M);
-        black_box(&*sr);
-        rfft_inverse_aosoa4(simd, sr, si, y, sc, M);
-        black_box(&*y);
-    }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-#[fearless_simd_macros::simd]
-fn run_aosoa8_batch<S: fearless_simd::Simd>(
-    simd: S,
-    x: &[f32],
-    sr: &mut [f32],
-    si: &mut [f32],
-    y: &mut [f32],
-    sc: &mut [f32],
-    iters: usize,
-) {
-    use crate::engines::aosoa::{rfft_forward_aosoa8, rfft_inverse_aosoa8};
-    use std::hint::black_box;
-    const M: usize = 512;
-    for _ in 0..iters {
-        rfft_forward_aosoa8(simd, x, sr, si, sc, M);
-        black_box(&*sr);
-        rfft_inverse_aosoa8(simd, sr, si, y, sc, M);
-        black_box(&*y);
-    }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn run_avx2_probe(tok: fearless_simd::Avx2) -> bool {
-    use fearless_simd::dispatch;
     use std::time::Instant;
     use std::vec;
 
@@ -91,64 +50,126 @@ fn run_avx2_probe(tok: fearless_simd::Avx2) -> bool {
     const ROUNDS: usize = 9;
     const ITERS: usize = 64;
 
-    let mut x = vec![0.0f32; N];
-    let mut state: u64 = 0x5EED_1024_A050_A804;
-    for slot in &mut x {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        *slot = ((state >> 40) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0;
+    /// `iters` forward + inverse `N = 1024` roundtrips with AoSoA-8 (`W8`) or AoSoA-4.
+    struct RoundtripBatch<'a, const W8: bool> {
+        x: &'a [f32],
+        sr: &'a mut [f32],
+        si: &'a mut [f32],
+        y: &'a mut [f32],
+        sc: &'a mut [f32],
+        iters: usize,
     }
 
-    let mut sr = vec![0.0f32; M + 1];
-    let mut si = vec![0.0f32; M + 1];
-    let mut y = vec![0.0f32; N];
-    let mut sc = vec![0.0f32; N];
-    let level = Level::Avx2(tok);
-
-    dispatch!(level, simd => run_aosoa4_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, WARMUP));
-    dispatch!(level, simd => run_aosoa8_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, WARMUP));
-
-    let mut t4 = [0u128; ROUNDS];
-    let mut t8 = [0u128; ROUNDS];
-    for r in 0..ROUNDS {
-        if (r & 1) == 0 {
-            let t0 = Instant::now();
-            dispatch!(level, simd => run_aosoa4_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS));
-            t4[r] = t0.elapsed().as_nanos();
-            let t1 = Instant::now();
-            dispatch!(level, simd => run_aosoa8_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS));
-            t8[r] = t1.elapsed().as_nanos();
-        } else {
-            let t1 = Instant::now();
-            dispatch!(level, simd => run_aosoa8_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS));
-            t8[r] = t1.elapsed().as_nanos();
-            let t0 = Instant::now();
-            dispatch!(level, simd => run_aosoa4_batch(simd, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS));
-            t4[r] = t0.elapsed().as_nanos();
+    impl<const W8: bool> Kernel for RoundtripBatch<'_, W8> {
+        type Output = ();
+        #[inline(always)]
+        fn run<I: Isa>(self, isa: I) {
+            let Self {
+                x,
+                sr,
+                si,
+                y,
+                sc,
+                iters,
+            } = self;
+            isa.vectorize(
+                #[inline(always)]
+                || {
+                    for _ in 0..iters {
+                        if W8 {
+                            rfft_forward_aosoa8(isa, x, sr, si, sc, M);
+                        } else {
+                            rfft_forward_aosoa4(isa, x, sr, si, sc, M);
+                        }
+                        black_box(&*sr);
+                        if W8 {
+                            rfft_inverse_aosoa8(isa, sr, si, y, sc, M);
+                        } else {
+                            rfft_inverse_aosoa4(isa, sr, si, y, sc, M);
+                        }
+                        black_box(&*y);
+                    }
+                },
+            );
         }
     }
 
-    t4.sort_unstable();
-    t8.sort_unstable();
-    let med4 = t4[ROUNDS / 2];
-    let med8 = t8[ROUNDS / 2];
-    // Require >= 3% speedup to opt into AoSoA-8 (Zen 1 measures +8..+15%, EPYC/Xeon -15..-22%).
-    med8.saturating_mul(100) < med4.saturating_mul(97)
+    /// Nanoseconds for `iters` roundtrips of AoSoA-8 (`W8`) or AoSoA-4 on `core`.
+    #[allow(clippy::too_many_arguments)]
+    fn time_batch<const W8: bool>(
+        core: CoreBackend,
+        x: &[f32],
+        sr: &mut [f32],
+        si: &mut [f32],
+        y: &mut [f32],
+        sc: &mut [f32],
+        iters: usize,
+    ) -> u128 {
+        let t0 = Instant::now();
+        core.dispatch(RoundtripBatch::<W8> {
+            x,
+            sr,
+            si,
+            y,
+            sc,
+            iters,
+        });
+        t0.elapsed().as_nanos()
+    }
+
+    /// Interleaved median-of-9 timing of AoSoA-4 vs AoSoA-8; `true` if AoSoA-8 wins by `>= 3%`.
+    pub(super) fn run(core: CoreBackend) -> bool {
+        let mut x = vec![0.0f32; N];
+        let mut state: u64 = 0x5EED_1024_A050_A804;
+        for slot in &mut x {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *slot = ((state >> 40) as f32 / (1u32 << 24) as f32) * 2.0 - 1.0;
+        }
+
+        let mut sr = vec![0.0f32; M + 1];
+        let mut si = vec![0.0f32; M + 1];
+        let mut y = vec![0.0f32; N];
+        let mut sc = vec![0.0f32; N];
+
+        time_batch::<false>(core, &x, &mut sr, &mut si, &mut y, &mut sc, WARMUP);
+        time_batch::<true>(core, &x, &mut sr, &mut si, &mut y, &mut sc, WARMUP);
+
+        let mut t4 = [0u128; ROUNDS];
+        let mut t8 = [0u128; ROUNDS];
+        for r in 0..ROUNDS {
+            if (r & 1) == 0 {
+                t4[r] = time_batch::<false>(core, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS);
+                t8[r] = time_batch::<true>(core, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS);
+            } else {
+                t8[r] = time_batch::<true>(core, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS);
+                t4[r] = time_batch::<false>(core, &x, &mut sr, &mut si, &mut y, &mut sc, ITERS);
+            }
+        }
+
+        t4.sort_unstable();
+        t8.sort_unstable();
+        let med4 = t4[ROUNDS / 2];
+        let med8 = t8[ROUNDS / 2];
+        // Require >= 3% speedup to opt into AoSoA-8 (Zen 1 measures +8..+15%, EPYC/Xeon -15..-22%).
+        med8.saturating_mul(100) < med4.saturating_mul(97)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::probe_avx2_wide;
-    use fearless_simd::Level;
+    use rtcore_dsp::Backend as CoreBackend;
 
     #[test]
     fn forced_avx2_probe_executes_cleanly() {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        if let Some(tok) = Level::try_detect().and_then(Level::as_avx2) {
-            let wide = probe_avx2_wide(Level::Avx2(tok));
+        if let Ok(core) = CoreBackend::try_avx2() {
+            let wide = probe_avx2_wide(core);
             super::std::println!("avx2_probe_forced: winner_aosoa8={wide}");
         }
-        let _ = probe_avx2_wide(Level::fallback());
+        assert!(!probe_avx2_wide(CoreBackend::scalar()));
+        assert!(!probe_avx2_wide(CoreBackend::baseline()) || cfg!(target_feature = "avx2"));
     }
 }

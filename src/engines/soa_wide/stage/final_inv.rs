@@ -5,19 +5,19 @@
 
 use super::{compute_w3_vec, radix4_butterfly_vec};
 use crate::engines::scalar::stockham_r4_final_inv_interleave_scalar;
+use crate::simd::prelude::*;
 #[cfg(feature = "compact-fft-rom")]
 use crate::tables::load_w1_vec;
 #[cfg(not(feature = "compact-fft-rom"))]
 use crate::tables::tw_w1_slices;
 use crate::tables::{load_w1_f32x4, load_w1_f32x8};
-use fearless_simd::{Simd, f32x8, prelude::*};
 
 /// Processes one half (`0..h` or `h..s`) of the final inverse Stockham Radix-4 stage with fused
 /// split-complex -> interleaved real output using `chunks_exact` for bounds-check elision.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
-    simd: S,
+fn stockham_r4_final_inv_half_simd<I: Isa, const SECOND_HALF: bool>(
+    isa: I,
     sr0: &[f32],
     sr1: &[f32],
     sr2: &[f32],
@@ -33,7 +33,7 @@ fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
     s: usize,
     h: usize,
 ) {
-    let lanes = S::f32s::LEN;
+    let lanes = I::F32::LANES;
     let out_chunk = 2 * lanes;
 
     let r_iter = sr0[..h]
@@ -83,10 +83,10 @@ fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
             ((w1c_s, w1s_s), (w2c_s, w2s_s)),
         ) in r_iter.zip(i_iter).zip(o_iter).zip(tw_iter)
         {
-            let c1 = S::f32s::from_slice(simd, w1c_s);
-            let s1 = S::f32s::from_slice(simd, w1s_s);
-            let c2_base = S::f32s::from_slice(simd, w2c_s);
-            let s2_base = S::f32s::from_slice(simd, w2s_s);
+            let c1 = I::F32::from_slice(isa, w1c_s);
+            let s1 = I::F32::from_slice(isa, w1s_s);
+            let c2_base = I::F32::from_slice(isa, w2c_s);
+            let s2_base = I::F32::from_slice(isa, w2s_s);
             let (c2, s2) = if !SECOND_HALF {
                 (c2_base, s2_base)
             } else {
@@ -95,14 +95,14 @@ fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
             let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
 
             let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-                S::f32s::from_slice(simd, r0_s),
-                S::f32s::from_slice(simd, i0_s),
-                S::f32s::from_slice(simd, r1_s),
-                S::f32s::from_slice(simd, i1_s),
-                S::f32s::from_slice(simd, r2_s),
-                S::f32s::from_slice(simd, i2_s),
-                S::f32s::from_slice(simd, r3_s),
-                S::f32s::from_slice(simd, i3_s),
+                I::F32::from_slice(isa, r0_s),
+                I::F32::from_slice(isa, i0_s),
+                I::F32::from_slice(isa, r1_s),
+                I::F32::from_slice(isa, i1_s),
+                I::F32::from_slice(isa, r2_s),
+                I::F32::from_slice(isa, i2_s),
+                I::F32::from_slice(isa, r3_s),
+                I::F32::from_slice(isa, i3_s),
                 c1,
                 s1,
                 c2,
@@ -141,8 +141,8 @@ fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
         ) in r_iter.zip(i_iter).zip(o_iter).enumerate()
         {
             let off = idx * lanes;
-            let (c1, s1) = load_w1_vec(simd, s, if !SECOND_HALF { off } else { h + off });
-            let (c2_base, s2_base) = load_w1_vec(simd, h, off);
+            let (c1, s1) = load_w1_vec(isa, s, if !SECOND_HALF { off } else { h + off });
+            let (c2_base, s2_base) = load_w1_vec(isa, h, off);
             let (c2, s2) = if !SECOND_HALF {
                 (c2_base, s2_base)
             } else {
@@ -151,14 +151,14 @@ fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
             let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
 
             let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-                S::f32s::from_slice(simd, r0_s),
-                S::f32s::from_slice(simd, i0_s),
-                S::f32s::from_slice(simd, r1_s),
-                S::f32s::from_slice(simd, i1_s),
-                S::f32s::from_slice(simd, r2_s),
-                S::f32s::from_slice(simd, i2_s),
-                S::f32s::from_slice(simd, r3_s),
-                S::f32s::from_slice(simd, i3_s),
+                I::F32::from_slice(isa, r0_s),
+                I::F32::from_slice(isa, i0_s),
+                I::F32::from_slice(isa, r1_s),
+                I::F32::from_slice(isa, i1_s),
+                I::F32::from_slice(isa, r2_s),
+                I::F32::from_slice(isa, i2_s),
+                I::F32::from_slice(isa, r3_s),
+                I::F32::from_slice(isa, i3_s),
                 c1,
                 s1,
                 c2,
@@ -190,8 +190,8 @@ fn stockham_r4_final_inv_half_simd<S: Simd, const SECOND_HALF: bool>(
 /// Final SIMD inverse Stockham Radix-4 stage (`q == 1`, `s == m / 4 >= 8`), fusing
 /// split-complex -> interleaved real output directly into `time_out[..2*m]`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
-    simd: S,
+pub(crate) fn stockham_r4_final_inv_interleave_simd<I: Isa>(
+    isa: I,
     src_re: &[f32],
     src_im: &[f32],
     time_out: &mut [f32],
@@ -199,7 +199,7 @@ pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
 ) {
     let s = m / 4;
     let h = s / 2;
-    let lanes = S::f32s::LEN;
+    let lanes = I::F32::LANES;
 
     let (sr0, rest) = src_re[..m].split_at(s);
     let (sr1, rest) = rest.split_at(s);
@@ -214,24 +214,24 @@ pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
     let (o2, o3) = rest.split_at_mut(s2_out);
 
     if s == 8 && lanes >= 8 {
-        let (c1_lo, s1_lo) = load_w1_f32x4(simd, 8, 0);
-        let (c1_hi, s1_hi) = load_w1_f32x4(simd, 8, 4);
-        let (c2_lo, s2_lo) = load_w1_f32x4(simd, 4, 0);
-        let c1 = c1_lo.combine(c1_hi);
-        let s1 = s1_lo.combine(s1_hi);
-        let c2 = c2_lo.combine(-s2_lo);
-        let s2 = s2_lo.combine(c2_lo);
+        let (c1_lo, s1_lo) = load_w1_f32x4(isa, 8, 0);
+        let (c1_hi, s1_hi) = load_w1_f32x4(isa, 8, 4);
+        let (c2_lo, s2_lo) = load_w1_f32x4(isa, 4, 0);
+        let c1 = isa.combine_f32x4(c1_lo, c1_hi);
+        let s1 = isa.combine_f32x4(s1_lo, s1_hi);
+        let c2 = isa.combine_f32x4(c2_lo, -s2_lo);
+        let s2 = isa.combine_f32x4(s2_lo, c2_lo);
         let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
 
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-            f32x8::from_slice(simd, sr0),
-            f32x8::from_slice(simd, si0),
-            f32x8::from_slice(simd, sr1),
-            f32x8::from_slice(simd, si1),
-            f32x8::from_slice(simd, sr2),
-            f32x8::from_slice(simd, si2),
-            f32x8::from_slice(simd, sr3),
-            f32x8::from_slice(simd, si3),
+            I::F32x8::from_slice(isa, sr0),
+            I::F32x8::from_slice(isa, si0),
+            I::F32x8::from_slice(isa, sr1),
+            I::F32x8::from_slice(isa, si1),
+            I::F32x8::from_slice(isa, sr2),
+            I::F32x8::from_slice(isa, si2),
+            I::F32x8::from_slice(isa, sr3),
+            I::F32x8::from_slice(isa, si3),
             c1,
             s1,
             c2,
@@ -256,21 +256,21 @@ pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
     }
 
     if h == 8 && lanes > 8 {
-        let (c1_lo, s1_lo) = load_w1_f32x8(simd, 16, 0);
-        let (c1_hi, s1_hi) = load_w1_f32x8(simd, 16, 8);
-        let (c2_lo, s2_lo) = load_w1_f32x8(simd, 8, 0);
+        let (c1_lo, s1_lo) = load_w1_f32x8(isa, 16, 0);
+        let (c1_hi, s1_hi) = load_w1_f32x8(isa, 16, 8);
+        let (c2_lo, s2_lo) = load_w1_f32x8(isa, 8, 0);
         let (c2_hi, s2_hi) = (-s2_lo, c2_lo);
         let (c3_lo, s3_lo) = compute_w3_vec!(c1_lo, s1_lo, c2_lo, s2_lo);
         let (c3_hi, s3_hi) = compute_w3_vec!(c1_hi, s1_hi, c2_hi, s2_hi);
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-            f32x8::from_slice(simd, &sr0[..8]),
-            f32x8::from_slice(simd, &si0[..8]),
-            f32x8::from_slice(simd, &sr1[..8]),
-            f32x8::from_slice(simd, &si1[..8]),
-            f32x8::from_slice(simd, &sr2[..8]),
-            f32x8::from_slice(simd, &si2[..8]),
-            f32x8::from_slice(simd, &sr3[..8]),
-            f32x8::from_slice(simd, &si3[..8]),
+            I::F32x8::from_slice(isa, &sr0[..8]),
+            I::F32x8::from_slice(isa, &si0[..8]),
+            I::F32x8::from_slice(isa, &sr1[..8]),
+            I::F32x8::from_slice(isa, &si1[..8]),
+            I::F32x8::from_slice(isa, &sr2[..8]),
+            I::F32x8::from_slice(isa, &si2[..8]),
+            I::F32x8::from_slice(isa, &sr3[..8]),
+            I::F32x8::from_slice(isa, &si3[..8]),
             c1_lo,
             s1_lo,
             c2_lo,
@@ -293,14 +293,14 @@ pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
         h3.store_slice(&mut o3[8..16]);
 
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-            f32x8::from_slice(simd, &sr0[8..16]),
-            f32x8::from_slice(simd, &si0[8..16]),
-            f32x8::from_slice(simd, &sr1[8..16]),
-            f32x8::from_slice(simd, &si1[8..16]),
-            f32x8::from_slice(simd, &sr2[8..16]),
-            f32x8::from_slice(simd, &si2[8..16]),
-            f32x8::from_slice(simd, &sr3[8..16]),
-            f32x8::from_slice(simd, &si3[8..16]),
+            I::F32x8::from_slice(isa, &sr0[8..16]),
+            I::F32x8::from_slice(isa, &si0[8..16]),
+            I::F32x8::from_slice(isa, &sr1[8..16]),
+            I::F32x8::from_slice(isa, &si1[8..16]),
+            I::F32x8::from_slice(isa, &sr2[8..16]),
+            I::F32x8::from_slice(isa, &si2[8..16]),
+            I::F32x8::from_slice(isa, &sr3[8..16]),
+            I::F32x8::from_slice(isa, &si3[8..16]),
             c1_hi,
             s1_hi,
             c2_hi,
@@ -334,8 +334,8 @@ pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
     let (o2_a, o2_b) = o2.split_at_mut(2 * h);
     let (o3_a, o3_b) = o3.split_at_mut(2 * h);
 
-    stockham_r4_final_inv_half_simd::<S, false>(
-        simd,
+    stockham_r4_final_inv_half_simd::<I, false>(
+        isa,
         &sr0[..h],
         &sr1[..h],
         &sr2[..h],
@@ -351,8 +351,8 @@ pub(crate) fn stockham_r4_final_inv_interleave_simd<S: Simd>(
         s,
         h,
     );
-    stockham_r4_final_inv_half_simd::<S, true>(
-        simd,
+    stockham_r4_final_inv_half_simd::<I, true>(
+        isa,
         &sr0[h..s],
         &sr1[h..s],
         &sr2[h..s],

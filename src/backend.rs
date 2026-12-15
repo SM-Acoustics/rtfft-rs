@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! SIMD backend selection (`fearless_simd::Level`) built on [`rtcore_dsp::Backend`],
-//! adding FFT-specific AVX2 AoSoA-8 tuning (`avx2_wide` / `auto_tuned`).
+//! SIMD backend selection built on [`rtcore_dsp::Backend`], adding FFT-specific AVX2 AoSoA-8
+//! tuning (`avx2_wide` / `auto_tuned`).
 
 use crate::error::FftError;
-use fearless_simd::Level;
+use crate::simd::prelude::*;
 use rtcore_dsp::Backend as CoreBackend;
 
 /// Pre-validated SIMD backend selection passed to `RtFftPlan::with_backend`,
@@ -14,6 +14,15 @@ use rtcore_dsp::Backend as CoreBackend;
 pub struct Backend {
     core: CoreBackend,
     avx2_wide: bool,
+}
+
+impl From<CoreBackend> for Backend {
+    /// Same as [`Backend::from_core`], so a caller holding an [`rtcore_dsp::Backend`] can write
+    /// `RtFft::with_backend(core.into())`.
+    #[inline]
+    fn from(core: CoreBackend) -> Self {
+        Self::from_core(core)
+    }
 }
 
 impl Backend {
@@ -36,7 +45,7 @@ impl Backend {
     #[inline]
     pub fn auto_tuned() -> Self {
         let core = CoreBackend::auto();
-        let avx2_wide = crate::autotune::probe_avx2_wide(core.level());
+        let avx2_wide = crate::autotune::probe_avx2_wide(core);
         Self { core, avx2_wide }
     }
 
@@ -67,22 +76,12 @@ impl Backend {
         }
     }
 
-    /// Uses the compile-time target baseline (`Level::baseline()`), always available in `#![no_std]`.
+    /// Uses the compile-time target baseline instruction set, always available in `#![no_std]`.
     #[must_use]
     #[inline]
     pub const fn baseline() -> Self {
         Self {
             core: CoreBackend::baseline(),
-            avx2_wide: cfg!(feature = "avx2-wide"),
-        }
-    }
-
-    /// Uses a caller-supplied `fearless_simd::Level`.
-    #[must_use]
-    #[inline]
-    pub const fn from_level(level: Level) -> Self {
-        Self {
-            core: CoreBackend::from_level(level),
             avx2_wide: cfg!(feature = "avx2-wide"),
         }
     }
@@ -168,10 +167,9 @@ impl Backend {
     pub fn is_avx2_wide(&self) -> bool {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
-            !self.core.is_scalar()
-                && self.avx2_wide
-                && self.core.level().as_avx512().is_none()
-                && self.core.level().as_avx2().is_some()
+            // On x86 a native width of 8 `f32` lanes is exactly the AVX2 tier (SSE has 4,
+            // AVX-512 has 16).
+            !self.core.is_scalar() && self.avx2_wide && self.native_f32_lanes() == 8
         }
         #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
         {
@@ -180,11 +178,21 @@ impl Backend {
         }
     }
 
-    /// Returns the underlying `fearless_simd::Level`.
+    /// Returns the native `f32` vector width of this backend's instruction set (`1` for
+    /// the scalar reference).
     #[must_use]
     #[inline]
-    pub const fn level(&self) -> Level {
-        self.core.level()
+    pub fn native_f32_lanes(&self) -> usize {
+        if self.core.is_scalar() {
+            return 1;
+        }
+        self.core.dispatch(crate::simd::NativeF32Lanes)
+    }
+
+    /// Runs `kernel` on this backend's instruction set (see [`rtcore_dsp::Backend::dispatch`]).
+    #[inline]
+    pub(crate) fn dispatch<K: Kernel>(self, kernel: K) -> K::Output {
+        self.core.dispatch(kernel)
     }
 
     /// Human-readable backend name.
@@ -194,7 +202,7 @@ impl Backend {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             if self.is_avx2_wide() {
-                return "fearless_simd::Avx2+FMA(AoSoA-8)";
+                return "avx2+fma(aosoa-8)";
             }
         }
         self.core.name()

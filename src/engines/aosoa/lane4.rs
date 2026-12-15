@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
 // SPDX-License-Identifier: MPL-2.0
 
-//! AoSoA-4 (`f32x4<S>`, 32 B packets) implementation, 4x4 transpose, hoisted twiddles, and
+//! AoSoA-4 (`I::F32x4`, 32 B packets) implementation, 4x4 transpose, hoisted twiddles, and
 //! `s == 8` specialization.
 
 use super::vec::{AosoaVec, compute_w3, r4_bfly};
+use crate::simd::prelude::*;
 #[cfg(not(feature = "compact-fft-rom"))]
 use crate::tables::tw_r4_pkts;
 use crate::tables::{FRAC_1_SQRT_2_F32, load_w1_f32x4};
-use fearless_simd::{Simd, f32x4, prelude::*};
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn transpose_4x4<S: Simd>(v: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
+pub(crate) fn transpose_4x4<I: Isa>(v: [I::F32x4; 4]) -> [I::F32x4; 4] {
     let a0 = v[0].zip_low(v[2]);
     let a1 = v[0].zip_high(v[2]);
     let b0 = v[1].zip_low(v[3]);
@@ -24,7 +24,7 @@ pub(crate) fn transpose_4x4<S: Simd>(v: [f32x4<S>; 4]) -> [f32x4<S>; 4] {
     ]
 }
 
-impl<S: Simd> AosoaVec<S, 4> for f32x4<S> {
+impl<I: Isa> AosoaVec<I, 4> for I::F32x4 {
     #[cfg(not(feature = "compact-fft-rom"))]
     type Tw = [f32; 24];
     #[cfg(feature = "compact-fft-rom")]
@@ -43,25 +43,25 @@ impl<S: Simd> AosoaVec<S, 4> for f32x4<S> {
 
     #[cfg(not(feature = "compact-fft-rom"))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn ld_tw(simd: S, tw: &[f32; 24]) -> [Self; 6] {
+    fn ld_tw(isa: I, tw: &[f32; 24]) -> [Self; 6] {
         [
-            f32x4::from_slice(simd, &tw[0..4]),
-            f32x4::from_slice(simd, &tw[4..8]),
-            f32x4::from_slice(simd, &tw[8..12]),
-            f32x4::from_slice(simd, &tw[12..16]),
-            f32x4::from_slice(simd, &tw[16..20]),
-            f32x4::from_slice(simd, &tw[20..24]),
+            I::F32x4::from_slice(isa, &tw[0..4]),
+            I::F32x4::from_slice(isa, &tw[4..8]),
+            I::F32x4::from_slice(isa, &tw[8..12]),
+            I::F32x4::from_slice(isa, &tw[12..16]),
+            I::F32x4::from_slice(isa, &tw[16..20]),
+            I::F32x4::from_slice(isa, &tw[20..24]),
         ]
     }
 
     #[cfg(feature = "compact-fft-rom")]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn ld_w1(simd: S, stage_s: usize, k: usize) -> (Self, Self) {
-        load_w1_f32x4(simd, stage_s, k)
+    fn ld_w1(isa: I, stage_s: usize, k: usize) -> (Self, Self) {
+        load_w1_f32x4(isa, stage_s, k)
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn st_interleave(re: Self, im: Self, dst: &mut [[f32; 4]; 2]) {
+    fn st_interleave(_isa: I, re: Self, im: Self, dst: &mut [[f32; 4]; 2]) {
         let (l, h) = re.interleave(im);
         l.st_pkt(h, dst);
     }
@@ -79,31 +79,31 @@ impl<S: Simd> AosoaVec<S, 4> for f32x4<S> {
 
 /// Hoisted twiddles of the `s == 4` stage (`k = 0..4`).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn tw_s4<S: Simd>(simd: S) -> [f32x4<S>; 6] {
-    let (c1, s1) = load_w1_f32x4(simd, 4, 0);
+pub(crate) fn tw_s4<I: Isa>(isa: I) -> [I::F32x4; 6] {
+    let (c1, s1) = load_w1_f32x4(isa, 4, 0);
     let sq = FRAC_1_SQRT_2_F32;
-    let c2 = f32x4::from_slice(simd, &[1.0f32, sq, 0.0, -sq]);
-    let s2 = f32x4::from_slice(simd, &[0.0f32, sq, 1.0, sq]);
+    let c2 = I::F32x4::from_slice(isa, &[1.0f32, sq, 0.0, -sq]);
+    let s2 = I::F32x4::from_slice(isa, &[0.0f32, sq, 1.0, sq]);
     let (c3, s3) = compute_w3!(c1, s1, c2, s2);
     [c1, s1, c2, s2, c3, s3]
 }
 
 /// Hoisted twiddles of the `s == 8` stage as 4-lane halves (`k = 0..4`, `k = 4..8`).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn tw_s8<S: Simd>(simd: S) -> [[f32x4<S>; 6]; 2] {
+pub(crate) fn tw_s8<I: Isa>(isa: I) -> [[I::F32x4; 6]; 2] {
     #[cfg(not(feature = "compact-fft-rom"))]
     {
         let tw = tw_r4_pkts(8);
         [
-            <f32x4<S> as AosoaVec<S, 4>>::ld_tw(simd, &tw[0]),
-            <f32x4<S> as AosoaVec<S, 4>>::ld_tw(simd, &tw[1]),
+            <I::F32x4 as AosoaVec<I, 4>>::ld_tw(isa, &tw[0]),
+            <I::F32x4 as AosoaVec<I, 4>>::ld_tw(isa, &tw[1]),
         ]
     }
     #[cfg(feature = "compact-fft-rom")]
     {
-        let (c1_lo, s1_lo) = load_w1_f32x4(simd, 8, 0);
-        let (c1_hi, s1_hi) = load_w1_f32x4(simd, 8, 4);
-        let (c2_lo, s2_lo) = load_w1_f32x4(simd, 4, 0);
+        let (c1_lo, s1_lo) = load_w1_f32x4(isa, 8, 0);
+        let (c1_hi, s1_hi) = load_w1_f32x4(isa, 8, 4);
+        let (c2_lo, s2_lo) = load_w1_f32x4(isa, 4, 0);
         let (c2_hi, s2_hi) = (-s2_lo, c2_lo);
         let (c3_lo, s3_lo) = compute_w3!(c1_lo, s1_lo, c2_lo, s2_lo);
         let (c3_hi, s3_hi) = compute_w3!(c1_hi, s1_hi, c2_hi, s2_hi);
@@ -116,14 +116,14 @@ pub(crate) fn tw_s8<S: Simd>(simd: S) -> [[f32x4<S>; 6]; 2] {
 
 /// Register-hoisted AoSoA-4 Stockham Radix-4 stage for `s == 8` (2 sequential passes: lo then hi).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn stage_s8_half_aosoa4<S: Simd, const INVERSE: bool>(
-    simd: S,
+pub(crate) fn stage_s8_half_aosoa4<I: Isa, const INVERSE: bool>(
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
     q3: &[f32],
     dst: &mut [f32],
-    tw: [[f32x4<S>; 6]; 2],
+    tw: [[I::F32x4; 6]; 2],
 ) {
     let [
         [c1_lo, s1_lo, c2_lo, s2_lo, c3_lo, s3_lo],
@@ -143,14 +143,14 @@ pub(crate) fn stage_s8_half_aosoa4<S: Simd, const INVERSE: bool>(
         .zip(dst.as_chunks_mut::<64>().0.iter_mut())
     {
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
-            f32x4::from_slice(simd, &p0[0..4]),
-            f32x4::from_slice(simd, &p0[4..8]),
-            f32x4::from_slice(simd, &p1[0..4]),
-            f32x4::from_slice(simd, &p1[4..8]),
-            f32x4::from_slice(simd, &p2[0..4]),
-            f32x4::from_slice(simd, &p2[4..8]),
-            f32x4::from_slice(simd, &p3[0..4]),
-            f32x4::from_slice(simd, &p3[4..8]),
+            I::F32x4::from_slice(isa, &p0[0..4]),
+            I::F32x4::from_slice(isa, &p0[4..8]),
+            I::F32x4::from_slice(isa, &p1[0..4]),
+            I::F32x4::from_slice(isa, &p1[4..8]),
+            I::F32x4::from_slice(isa, &p2[0..4]),
+            I::F32x4::from_slice(isa, &p2[4..8]),
+            I::F32x4::from_slice(isa, &p3[0..4]),
+            I::F32x4::from_slice(isa, &p3[4..8]),
             c1_lo,
             s1_lo,
             c2_lo,
@@ -182,14 +182,14 @@ pub(crate) fn stage_s8_half_aosoa4<S: Simd, const INVERSE: bool>(
         .zip(dst.as_chunks_mut::<64>().0.iter_mut())
     {
         let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = r4_bfly!(
-            f32x4::from_slice(simd, &p0[8..12]),
-            f32x4::from_slice(simd, &p0[12..16]),
-            f32x4::from_slice(simd, &p1[8..12]),
-            f32x4::from_slice(simd, &p1[12..16]),
-            f32x4::from_slice(simd, &p2[8..12]),
-            f32x4::from_slice(simd, &p2[12..16]),
-            f32x4::from_slice(simd, &p3[8..12]),
-            f32x4::from_slice(simd, &p3[12..16]),
+            I::F32x4::from_slice(isa, &p0[8..12]),
+            I::F32x4::from_slice(isa, &p0[12..16]),
+            I::F32x4::from_slice(isa, &p1[8..12]),
+            I::F32x4::from_slice(isa, &p1[12..16]),
+            I::F32x4::from_slice(isa, &p2[8..12]),
+            I::F32x4::from_slice(isa, &p2[12..16]),
+            I::F32x4::from_slice(isa, &p3[8..12]),
+            I::F32x4::from_slice(isa, &p3[12..16]),
             c1_hi,
             s1_hi,
             c2_hi,

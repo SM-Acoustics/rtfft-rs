@@ -4,6 +4,9 @@
 //! Pure scalar `f64` Stockham Radix-4 / Radix-8 CFFT (`N = 2..=16384`) and Sorensen R2C/C2R
 //! packing (`twiddle_pow2_f64`, bounded `<= 2 ulp` error).
 
+use core::num::NonZero;
+
+use crate::split::{blocks, blocks_mut, lockstep4, lockstep8, parts, parts_mut, zip4, zip4_mut};
 use crate::two_table::{FRAC_1_SQRT_2_F64, twiddle_pow2_f64};
 
 /// Executes a direct split-complex `f64` power-of-two CFFT (`2 <= n <= 16384`) using pure scalar
@@ -17,18 +20,22 @@ pub(crate) fn cfft_direct_f64_scalar<const INV: bool>(
     n: usize,
 ) {
     let scale = if INV { 1.0f64 / (n as f64) } else { 1.0f64 };
+    let (Some(out_re), Some(out_im)) = (out_re.get_mut(..n), out_im.get_mut(..n)) else {
+        return;
+    };
     if n == 2 {
-        let (r0, i0, r1, i1) = (in_re[0], in_im[0], in_re[1], in_im[1]);
-        out_re[0] = (r0 + r1) * scale;
-        out_im[0] = (i0 + i1) * scale;
-        out_re[1] = (r0 - r1) * scale;
-        out_im[1] = (i0 - i1) * scale;
+        let (Some([r0, r1]), Some([i0, i1])) = (in_re.first_chunk(), in_im.first_chunk()) else {
+            return;
+        };
+        dft2_f64(*r0, *i0, *r1, *i1, scale, out_re, out_im);
         return;
     }
+    let Some([sc_re, sc_im]) = parts_mut::<_, 2>(scratch, n) else {
+        return;
+    };
     let log2_n = n.trailing_zeros();
     let first_is_r8 = (log2_n & 1) == 1;
     let num_passes = (log2_n as usize) / 2;
-    let (sc_re, sc_im) = scratch[..2 * n].split_at_mut(n);
 
     let start_in_out = (num_passes & 1) == 1;
     let (mut cur_re, mut cur_im, mut nxt_re, mut nxt_im): (
@@ -37,9 +44,9 @@ pub(crate) fn cfft_direct_f64_scalar<const INV: bool>(
         &mut [f64],
         &mut [f64],
     ) = if start_in_out {
-        (&mut out_re[..n], &mut out_im[..n], sc_re, sc_im)
+        (out_re, out_im, sc_re, sc_im)
     } else {
-        (sc_re, sc_im, &mut out_re[..n], &mut out_im[..n])
+        (sc_re, sc_im, out_re, out_im)
     };
 
     let mut s = if first_is_r8 {
@@ -66,41 +73,71 @@ pub(crate) fn cfft_direct_f64_in_place_scalar<const INV: bool>(
     n: usize,
 ) {
     let scale = if INV { 1.0f64 / (n as f64) } else { 1.0f64 };
+    let (Some(re), Some(im)) = (re.get_mut(..n), im.get_mut(..n)) else {
+        return;
+    };
     if n == 2 {
-        let (r0, i0, r1, i1) = (re[0], im[0], re[1], im[1]);
-        re[0] = (r0 + r1) * scale;
-        im[0] = (i0 + i1) * scale;
-        re[1] = (r0 - r1) * scale;
-        im[1] = (i0 - i1) * scale;
+        let (Some(&[r0, r1]), Some(&[i0, i1])) = (re.first_chunk(), im.first_chunk()) else {
+            return;
+        };
+        dft2_f64(r0, i0, r1, i1, scale, re, im);
         return;
     }
+    let Some([sc_re, sc_im]) = parts_mut::<_, 2>(scratch, n) else {
+        return;
+    };
     let log2_n = n.trailing_zeros();
     let first_is_r8 = (log2_n & 1) == 1;
-    let (sc_re, sc_im) = scratch[..2 * n].split_at_mut(n);
 
     let mut s = if first_is_r8 {
-        pass0_r8_f64_scalar::<INV>(&re[..n], &im[..n], sc_re, sc_im, n, scale);
+        pass0_r8_f64_scalar::<INV>(re, im, sc_re, sc_im, n, scale);
         8
     } else {
-        pass0_r4_f64_scalar::<INV>(&re[..n], &im[..n], sc_re, sc_im, n, scale);
+        pass0_r4_f64_scalar::<INV>(re, im, sc_re, sc_im, n, scale);
         4
     };
     let mut in_scratch = true;
     while s < n {
         if in_scratch {
-            stage_r4_f64_scalar::<INV>(sc_re, sc_im, &mut re[..n], &mut im[..n], n, s);
+            stage_r4_f64_scalar::<INV>(sc_re, sc_im, re, im, n, s);
         } else {
-            stage_r4_f64_scalar::<INV>(&re[..n], &im[..n], sc_re, sc_im, n, s);
+            stage_r4_f64_scalar::<INV>(re, im, sc_re, sc_im, n, s);
         }
         in_scratch = !in_scratch;
         s <<= 2;
     }
     if in_scratch {
-        re[..n].copy_from_slice(sc_re);
-        im[..n].copy_from_slice(sc_im);
+        for (d, s) in re.iter_mut().zip(&*sc_re) {
+            *d = *s;
+        }
+        for (d, s) in im.iter_mut().zip(&*sc_im) {
+            *d = *s;
+        }
     }
 }
 
+/// `n == 2` DFT into the first two elements of `out_re`/`out_im`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn dft2_f64(
+    r0: f64,
+    i0: f64,
+    r1: f64,
+    i1: f64,
+    scale: f64,
+    out_re: &mut [f64],
+    out_im: &mut [f64],
+) {
+    if let (Some([o0r, o1r]), Some([o0i, o1i])) =
+        (out_re.first_chunk_mut(), out_im.first_chunk_mut())
+    {
+        *o0r = (r0 + r1) * scale;
+        *o0i = (i0 + i1) * scale;
+        *o1r = (r0 - r1) * scale;
+        *o1i = (i0 - i1) * scale;
+    }
+}
+
+/// Radix-4 first pass: reads `x[p + k q]` (`q = n / 4`), writes 4-element groups of `dst`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn pass0_r4_f64_scalar<const INV: bool>(
     in_re: &[f64],
@@ -111,34 +148,43 @@ pub(crate) fn pass0_r4_f64_scalar<const INV: bool>(
     scale: f64,
 ) {
     let q = n >> 2;
-    for p in 0..q {
-        let (x0r, x0i) = (in_re[p] * scale, in_im[p] * scale);
-        let (x1r, x1i) = (in_re[p + q] * scale, in_im[p + q] * scale);
-        let (x2r, x2i) = (in_re[p + 2 * q] * scale, in_im[p + 2 * q] * scale);
-        let (x3r, x3i) = (in_re[p + 3 * q] * scale, in_im[p + 3 * q] * scale);
+    let (Some(xr), Some(xi)) = (parts::<_, 4>(in_re, q), parts::<_, 4>(in_im, q)) else {
+        return;
+    };
+    let dst = dst_re
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(dst_im.as_chunks_mut::<4>().0);
+    for (([x0r, x1r, x2r, x3r], [x0i, x1i, x2i, x3i]), (dr, di)) in zip4(xr).zip(zip4(xi)).zip(dst)
+    {
+        let (x0r, x0i) = (x0r * scale, x0i * scale);
+        let (x1r, x1i) = (x1r * scale, x1i * scale);
+        let (x2r, x2i) = (x2r * scale, x2i * scale);
+        let (x3r, x3i) = (x3r * scale, x3i * scale);
         let (a0r, a0i) = (x0r + x2r, x0i + x2i);
         let (a1r, a1i) = (x0r - x2r, x0i - x2i);
         let (a2r, a2i) = (x1r + x3r, x1i + x3i);
         let (a3r, a3i) = (x1r - x3r, x1i - x3i);
-        let o = p << 2;
-        dst_re[o] = a0r + a2r;
-        dst_im[o] = a0i + a2i;
-        dst_re[o + 2] = a0r - a2r;
-        dst_im[o + 2] = a0i - a2i;
+        dr[0] = a0r + a2r;
+        di[0] = a0i + a2i;
+        dr[2] = a0r - a2r;
+        di[2] = a0i - a2i;
         if INV {
-            dst_re[o + 1] = a1r - a3i;
-            dst_im[o + 1] = a1i + a3r;
-            dst_re[o + 3] = a1r + a3i;
-            dst_im[o + 3] = a1i - a3r;
+            dr[1] = a1r - a3i;
+            di[1] = a1i + a3r;
+            dr[3] = a1r + a3i;
+            di[3] = a1i - a3r;
         } else {
-            dst_re[o + 1] = a1r + a3i;
-            dst_im[o + 1] = a1i - a3r;
-            dst_re[o + 3] = a1r - a3i;
-            dst_im[o + 3] = a1i + a3r;
+            dr[1] = a1r + a3i;
+            di[1] = a1i - a3r;
+            dr[3] = a1r - a3i;
+            di[3] = a1i + a3r;
         }
     }
 }
 
+/// Radix-8 first pass: reads `x[p + k q]` (`q = n / 8`), writes 8-element groups of `dst`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn pass0_r8_f64_scalar<const INV: bool>(
     in_re: &[f64],
@@ -150,13 +196,24 @@ pub(crate) fn pass0_r8_f64_scalar<const INV: bool>(
 ) {
     let q = n >> 3;
     let c = FRAC_1_SQRT_2_F64;
-    for p in 0..q {
-        let r = |k: usize| in_re[p + k * q] * scale;
-        let im = |k: usize| in_im[p + k * q] * scale;
+    let (Some(xr), Some(xi)) = (parts::<_, 8>(in_re, q), parts::<_, 8>(in_im, q)) else {
+        return;
+    };
+    let dst = dst_re
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(dst_im.as_chunks_mut::<8>().0);
+    for ((xr, xi), (dr, di)) in lockstep8(xr.map(|p| p.iter().copied()))
+        .zip(lockstep8(xi.map(|p| p.iter().copied())))
+        .zip(dst)
+    {
+        let r = xr.map(|v| v * scale);
+        let im = xi.map(|v| v * scale);
         let (e0r, e0i, e1r, e1i, e2r, e2i, e3r, e3i) =
-            dft4_f64::<INV>([r(0), r(2), r(4), r(6)], [im(0), im(2), im(4), im(6)]);
+            dft4_f64::<INV>([r[0], r[2], r[4], r[6]], [im[0], im[2], im[4], im[6]]);
         let (o0r, o0i, o1r, o1i, o2r, o2i, o3r, o3i) =
-            dft4_f64::<INV>([r(1), r(3), r(5), r(7)], [im(1), im(3), im(5), im(7)]);
+            dft4_f64::<INV>([r[1], r[3], r[5], r[7]], [im[1], im[3], im[5], im[7]]);
         let (t1r, t1i, t2r, t2i, t3r, t3i) = if INV {
             (
                 (o1r - o1i) * c,
@@ -176,23 +233,22 @@ pub(crate) fn pass0_r8_f64_scalar<const INV: bool>(
                 -(o3r + o3i) * c,
             )
         };
-        let o = p << 3;
-        dst_re[o] = e0r + o0r;
-        dst_im[o] = e0i + o0i;
-        dst_re[o + 1] = e1r + t1r;
-        dst_im[o + 1] = e1i + t1i;
-        dst_re[o + 2] = e2r + t2r;
-        dst_im[o + 2] = e2i + t2i;
-        dst_re[o + 3] = e3r + t3r;
-        dst_im[o + 3] = e3i + t3i;
-        dst_re[o + 4] = e0r - o0r;
-        dst_im[o + 4] = e0i - o0i;
-        dst_re[o + 5] = e1r - t1r;
-        dst_im[o + 5] = e1i - t1i;
-        dst_re[o + 6] = e2r - t2r;
-        dst_im[o + 6] = e2i - t2i;
-        dst_re[o + 7] = e3r - t3r;
-        dst_im[o + 7] = e3i - t3i;
+        dr[0] = e0r + o0r;
+        di[0] = e0i + o0i;
+        dr[1] = e1r + t1r;
+        di[1] = e1i + t1i;
+        dr[2] = e2r + t2r;
+        di[2] = e2i + t2i;
+        dr[3] = e3r + t3r;
+        di[3] = e3i + t3i;
+        dr[4] = e0r - o0r;
+        di[4] = e0i - o0i;
+        dr[5] = e1r - t1r;
+        di[5] = e1i - t1i;
+        dr[6] = e2r - t2r;
+        di[6] = e2i - t2i;
+        dr[7] = e3r - t3r;
+        di[7] = e3i - t3i;
     }
 }
 
@@ -230,6 +286,8 @@ fn dft4_f64<const INV: bool>(
     }
 }
 
+/// Radix-4 Stockham stage `s`: block `p` of `s` elements reads quarter `k` at `p s + k q` and
+/// writes `4 s` elements at `p 4 s`.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn stage_r4_f64_scalar<const INV: bool>(
     src_re: &[f64],
@@ -240,20 +298,36 @@ pub(crate) fn stage_r4_f64_scalar<const INV: bool>(
     s: usize,
 ) {
     let q = n >> 2;
-    let blocks = q / s;
-    let span = s << 2;
-    for p in 0..blocks {
-        let base_in = p * s;
-        let base_out = p * span;
-        for k in 0..s {
-            let (c1, s1) = twiddle_pow2_f64(span, k);
-            let (c2, s2) = twiddle_pow2_f64(span, 2 * k);
-            let (c3, s3) = twiddle_pow2_f64(span, 3 * k);
-            let i0 = base_in + k;
-            let (a0r, a0i) = (src_re[i0], src_im[i0]);
-            let (x1r, x1i) = (src_re[i0 + q], src_im[i0 + q]);
-            let (x2r, x2i) = (src_re[i0 + 2 * q], src_im[i0 + 2 * q]);
-            let (x3r, x3i) = (src_re[i0 + 3 * q], src_im[i0 + 3 * q]);
+    let (Some(s), Some(span)) = (NonZero::new(s), s.checked_mul(4).and_then(NonZero::new)) else {
+        return;
+    };
+    let (Some(sr), Some(si)) = (parts::<_, 4>(src_re, q), parts::<_, 4>(src_im, q)) else {
+        return;
+    };
+    let (Some(dst_re), Some(dst_im)) = (dst_re.get_mut(..n), dst_im.get_mut(..n)) else {
+        return;
+    };
+    let src = lockstep4(sr.map(|x| blocks(x, s))).zip(lockstep4(si.map(|x| blocks(x, s))));
+    let dst = blocks_mut(dst_re, span).zip(blocks_mut(dst_im, span));
+    for ((br, bi), (or, oi)) in src.zip(dst) {
+        let (Some(or), Some(oi)) = (
+            parts_mut::<_, 4>(or, s.get()),
+            parts_mut::<_, 4>(oi, s.get()),
+        ) else {
+            return;
+        };
+        let lanes = zip4(br).zip(zip4(bi)).zip(zip4_mut(or).zip(zip4_mut(oi)));
+        for (
+            k,
+            (
+                ([a0r, x1r, x2r, x3r], [a0i, x1i, x2i, x3i]),
+                ([o0r, o1r, o2r, o3r], [o0i, o1i, o2i, o3i]),
+            ),
+        ) in lanes.enumerate()
+        {
+            let (c1, s1) = twiddle_pow2_f64(span.get(), k);
+            let (c2, s2) = twiddle_pow2_f64(span.get(), 2 * k);
+            let (c3, s3) = twiddle_pow2_f64(span.get(), 3 * k);
             let (a1r, a1i, a2r, a2i, a3r, a3i) = if INV {
                 (
                     x1r * c1 - x1i * s1,
@@ -277,21 +351,20 @@ pub(crate) fn stage_r4_f64_scalar<const INV: bool>(
             let (t1r, t1i) = (a0r - a2r, a0i - a2i);
             let (t2r, t2i) = (a1r + a3r, a1i + a3i);
             let (t3r, t3i) = (a1r - a3r, a1i - a3i);
-            let o0 = base_out + k;
-            dst_re[o0] = t0r + t2r;
-            dst_im[o0] = t0i + t2i;
-            dst_re[o0 + 2 * s] = t0r - t2r;
-            dst_im[o0 + 2 * s] = t0i - t2i;
+            *o0r = t0r + t2r;
+            *o0i = t0i + t2i;
+            *o2r = t0r - t2r;
+            *o2i = t0i - t2i;
             if INV {
-                dst_re[o0 + s] = t1r - t3i;
-                dst_im[o0 + s] = t1i + t3r;
-                dst_re[o0 + 3 * s] = t1r + t3i;
-                dst_im[o0 + 3 * s] = t1i - t3r;
+                *o1r = t1r - t3i;
+                *o1i = t1i + t3r;
+                *o3r = t1r + t3i;
+                *o3i = t1i - t3r;
             } else {
-                dst_re[o0 + s] = t1r + t3i;
-                dst_im[o0 + s] = t1i - t3r;
-                dst_re[o0 + 3 * s] = t1r - t3i;
-                dst_im[o0 + 3 * s] = t1i + t3r;
+                *o1r = t1r + t3i;
+                *o1i = t1i - t3r;
+                *o3r = t1r - t3i;
+                *o3i = t1i + t3r;
             }
         }
     }

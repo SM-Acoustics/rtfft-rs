@@ -14,8 +14,7 @@ use crate::cfft::four_step::{
 };
 use crate::cfft::{DIRECT_POW2_MAX, MAX_POW2_CFFT_LEN, pow2_cfft_scratch_len};
 use crate::error::FftError;
-use fearless_simd::{Simd, dispatch};
-use fearless_simd_macros::simd;
+use crate::simd::prelude::*;
 
 /// Fixed-size, allocation-free, `#![no_std]` split-complex (`SoA`) `f32` CFFT plan for any
 /// power-of-two length `N` in `2 ..= 1,048,576` (`2^20`).
@@ -183,22 +182,21 @@ impl CfftF32Plan {
                 provided: scratch.len(),
             });
         }
-        if self.backend.is_scalar() || self.backend.level().is_fallback() {
+        if !self.backend.is_simd() {
             if n <= DIRECT_POW2_MAX {
                 cfft_direct_f32_scalar::<INV>(in_re, in_im, out_re, out_im, scratch, n);
             } else {
                 four_step_cfft_f32_scalar::<INV>(in_re, in_im, out_re, out_im, scratch, n);
             }
-        } else if n <= DIRECT_POW2_MAX {
-            dispatch!(
-                self.backend.level(),
-                simd => cfft_direct_f32_simd_entry::<_, INV>(simd, in_re, in_im, out_re, out_im, scratch, n)
-            );
         } else {
-            dispatch!(
-                self.backend.level(),
-                simd => four_step_cfft_f32_simd_entry::<_, INV>(simd, in_re, in_im, out_re, out_im, scratch, n)
-            );
+            self.backend.dispatch(CfftF32Kernel::<INV> {
+                in_re,
+                in_im,
+                out_re,
+                out_im,
+                scratch,
+                n,
+            });
         }
         Ok(())
     }
@@ -223,20 +221,59 @@ impl CfftF32Plan {
                 provided: scratch.len(),
             });
         }
-        if self.backend.is_scalar() || self.backend.level().is_fallback() {
+        if !self.backend.is_simd() {
             cfft_f32_ip_scalar::<INV>(re, im, scratch, n);
-        } else if n <= DIRECT_POW2_MAX {
-            dispatch!(
-                self.backend.level(),
-                simd => cfft_direct_f32_ip_simd_entry::<_, INV>(simd, re, im, scratch, n)
-            );
         } else {
-            dispatch!(
-                self.backend.level(),
-                simd => four_step_cfft_f32_ip_simd_entry::<_, INV>(simd, re, im, scratch, n)
-            );
+            self.backend
+                .dispatch(CfftF32InPlaceKernel::<INV> { re, im, scratch, n });
         }
         Ok(())
+    }
+}
+
+/// Out-of-place `f32` CFFT of length `n` on the dispatched instruction set.
+struct CfftF32Kernel<'a, const INV: bool> {
+    in_re: &'a [f32],
+    in_im: &'a [f32],
+    out_re: &'a mut [f32],
+    out_im: &'a mut [f32],
+    scratch: &'a mut [f32],
+    n: usize,
+}
+
+impl<const INV: bool> Kernel for CfftF32Kernel<'_, INV> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, isa: I) {
+        let Self {
+            in_re,
+            in_im,
+            out_re,
+            out_im,
+            scratch,
+            n,
+        } = self;
+        if n <= DIRECT_POW2_MAX {
+            cfft_direct_f32_simd_entry::<I, INV>(isa, in_re, in_im, out_re, out_im, scratch, n);
+        } else {
+            four_step_cfft_f32_simd_entry::<I, INV>(isa, in_re, in_im, out_re, out_im, scratch, n);
+        }
+    }
+}
+
+/// In-place `f32` CFFT of length `n` on the dispatched instruction set.
+struct CfftF32InPlaceKernel<'a, const INV: bool> {
+    re: &'a mut [f32],
+    im: &'a mut [f32],
+    scratch: &'a mut [f32],
+    n: usize,
+}
+
+impl<const INV: bool> Kernel for CfftF32InPlaceKernel<'_, INV> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, isa: I) {
+        cfft_f32_ip_simd_body::<I, INV>(isa, self.re, self.im, self.scratch, self.n);
     }
 }
 
@@ -255,23 +292,22 @@ pub(crate) fn cfft_f32_ip_scalar<const INV: bool>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn cfft_f32_ip_simd_body<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn cfft_f32_ip_simd_body<I: Isa, const INV: bool>(
+    isa: I,
     re: &mut [f32],
     im: &mut [f32],
     scratch: &mut [f32],
     n: usize,
 ) {
     if n <= DIRECT_POW2_MAX {
-        cfft_direct_f32_ip_simd_entry::<S, INV>(simd, re, im, scratch, n);
+        cfft_direct_f32_ip_simd_entry::<I, INV>(isa, re, im, scratch, n);
     } else {
-        four_step_cfft_f32_ip_simd_entry::<S, INV>(simd, re, im, scratch, n);
+        four_step_cfft_f32_ip_simd_entry::<I, INV>(isa, re, im, scratch, n);
     }
 }
 
-#[simd]
-fn cfft_direct_f32_simd_entry<S: Simd, const INV: bool>(
-    simd: S,
+fn cfft_direct_f32_simd_entry<I: Isa, const INV: bool>(
+    isa: I,
     in_re: &[f32],
     in_im: &[f32],
     out_re: &mut [f32],
@@ -279,12 +315,16 @@ fn cfft_direct_f32_simd_entry<S: Simd, const INV: bool>(
     scratch: &mut [f32],
     n: usize,
 ) {
-    cfft_direct_f32_simd::<S, INV>(simd, in_re, in_im, out_re, out_im, scratch, n);
+    isa.vectorize(
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        || {
+            cfft_direct_f32_simd::<I, INV>(isa, in_re, in_im, out_re, out_im, scratch, n);
+        },
+    )
 }
 
-#[simd]
-fn four_step_cfft_f32_simd_entry<S: Simd, const INV: bool>(
-    simd: S,
+fn four_step_cfft_f32_simd_entry<I: Isa, const INV: bool>(
+    isa: I,
     in_re: &[f32],
     in_im: &[f32],
     out_re: &mut [f32],
@@ -292,27 +332,40 @@ fn four_step_cfft_f32_simd_entry<S: Simd, const INV: bool>(
     scratch: &mut [f32],
     n: usize,
 ) {
-    four_step_cfft_f32_simd::<S, INV>(simd, in_re, in_im, out_re, out_im, scratch, n);
+    isa.vectorize(
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        || {
+            four_step_cfft_f32_simd::<I, INV>(isa, in_re, in_im, out_re, out_im, scratch, n);
+        },
+    )
 }
 
-#[simd]
-fn cfft_direct_f32_ip_simd_entry<S: Simd, const INV: bool>(
-    simd: S,
+fn cfft_direct_f32_ip_simd_entry<I: Isa, const INV: bool>(
+    isa: I,
     re: &mut [f32],
     im: &mut [f32],
     scratch: &mut [f32],
     n: usize,
 ) {
-    cfft_direct_f32_in_place_simd::<S, INV>(simd, re, im, scratch, n);
+    isa.vectorize(
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        || {
+            cfft_direct_f32_in_place_simd::<I, INV>(isa, re, im, scratch, n);
+        },
+    )
 }
 
-#[simd]
-fn four_step_cfft_f32_ip_simd_entry<S: Simd, const INV: bool>(
-    simd: S,
+fn four_step_cfft_f32_ip_simd_entry<I: Isa, const INV: bool>(
+    isa: I,
     re: &mut [f32],
     im: &mut [f32],
     scratch: &mut [f32],
     n: usize,
 ) {
-    four_step_cfft_f32_ip_simd::<S, INV>(simd, re, im, scratch, n);
+    isa.vectorize(
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        || {
+            four_step_cfft_f32_ip_simd::<I, INV>(isa, re, im, scratch, n);
+        },
+    )
 }

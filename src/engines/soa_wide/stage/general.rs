@@ -4,11 +4,11 @@
 //! Wide SoA Stockham Radix-4 tiled (`KB = 4`) and native-width half-block kernels (`s >= 16`).
 
 use super::{compute_w3_vec, radix4_butterfly_vec};
+use crate::simd::prelude::*;
 #[cfg(feature = "compact-fft-rom")]
 use crate::tables::load_w1_vec;
 #[cfg(not(feature = "compact-fft-rom"))]
 use crate::tables::tw_w1_slices;
-use fearless_simd::{Simd, prelude::*};
 
 /// L1d-tiled Stockham Radix-4 stage with inverted loop order (`q >= 4`, `S_LEN` in `{16, 32, 64}`).
 ///
@@ -16,15 +16,15 @@ use fearless_simd::{Simd, prelude::*};
 /// in L1d on ARMv8/Cortex-A76/A78 and x86 Zen/Core) using fixed-size `as_chunks` arrays for
 /// bounds-check elision and minimal GPR pressure.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn stockham_r4_tiled4_const_simd<S: Simd, const S_LEN: usize, const INVERSE: bool>(
-    simd: S,
+pub(super) fn stockham_r4_tiled4_const_simd<I: Isa, const S_LEN: usize, const INVERSE: bool>(
+    isa: I,
     src_re: &[f32],
     src_im: &[f32],
     dst_re: &mut [f32],
     dst_im: &mut [f32],
     m: usize,
 ) {
-    let lanes = S::f32s::LEN;
+    let lanes = I::F32::LANES;
     let h = S_LEN / 2;
     let qs = m / 4;
     let n_vecs = h / lanes;
@@ -81,15 +81,15 @@ pub(super) fn stockham_r4_tiled4_const_simd<S: Simd, const S_LEN: usize, const I
 
                 #[cfg(not(feature = "compact-fft-rom"))]
                 let (c1, s1, c2_base, s2_base) = (
-                    S::f32s::from_slice(simd, &w1c_all[j..j_end]),
-                    S::f32s::from_slice(simd, &w1s_all[j..j_end]),
-                    S::f32s::from_slice(simd, &w2c_all[off..off + lanes]),
-                    S::f32s::from_slice(simd, &w2s_all[off..off + lanes]),
+                    I::F32::from_slice(isa, &w1c_all[j..j_end]),
+                    I::F32::from_slice(isa, &w1s_all[j..j_end]),
+                    I::F32::from_slice(isa, &w2c_all[off..off + lanes]),
+                    I::F32::from_slice(isa, &w2s_all[off..off + lanes]),
                 );
                 #[cfg(feature = "compact-fft-rom")]
                 let (c1, s1, c2_base, s2_base) = {
-                    let (c1, s1) = load_w1_vec(simd, S_LEN, j);
-                    let (c2b, s2b) = load_w1_vec(simd, h, off);
+                    let (c1, s1) = load_w1_vec(isa, S_LEN, j);
+                    let (c2b, s2b) = load_w1_vec(isa, h, off);
                     (c1, s1, c2b, s2b)
                 };
 
@@ -103,14 +103,14 @@ pub(super) fn stockham_r4_tiled4_const_simd<S: Simd, const S_LEN: usize, const I
                 for b in 0..4 {
                     let out_b = 4 * b;
                     let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-                        S::f32s::from_slice(simd, &r0_t[b][j..j_end]),
-                        S::f32s::from_slice(simd, &i0_t[b][j..j_end]),
-                        S::f32s::from_slice(simd, &r1_t[b][j..j_end]),
-                        S::f32s::from_slice(simd, &i1_t[b][j..j_end]),
-                        S::f32s::from_slice(simd, &r2_t[b][j..j_end]),
-                        S::f32s::from_slice(simd, &i2_t[b][j..j_end]),
-                        S::f32s::from_slice(simd, &r3_t[b][j..j_end]),
-                        S::f32s::from_slice(simd, &i3_t[b][j..j_end]),
+                        I::F32::from_slice(isa, &r0_t[b][j..j_end]),
+                        I::F32::from_slice(isa, &i0_t[b][j..j_end]),
+                        I::F32::from_slice(isa, &r1_t[b][j..j_end]),
+                        I::F32::from_slice(isa, &i1_t[b][j..j_end]),
+                        I::F32::from_slice(isa, &r2_t[b][j..j_end]),
+                        I::F32::from_slice(isa, &i2_t[b][j..j_end]),
+                        I::F32::from_slice(isa, &r3_t[b][j..j_end]),
+                        I::F32::from_slice(isa, &i3_t[b][j..j_end]),
                         c1,
                         s1,
                         c2,
@@ -137,8 +137,8 @@ pub(super) fn stockham_r4_tiled4_const_simd<S: Simd, const S_LEN: usize, const I
 /// using `chunks_exact` / `chunks_exact_mut` for bounds-check elision.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn stockham_r4_half_native<S: Simd, const SECOND_HALF: bool, const INVERSE: bool>(
-    simd: S,
+pub(super) fn stockham_r4_half_native<I: Isa, const SECOND_HALF: bool, const INVERSE: bool>(
+    isa: I,
     r0: &[f32],
     r1: &[f32],
     r2: &[f32],
@@ -158,7 +158,7 @@ pub(super) fn stockham_r4_half_native<S: Simd, const SECOND_HALF: bool, const IN
     s: usize,
     h: usize,
 ) {
-    let lanes = S::f32s::LEN;
+    let lanes = I::F32::LANES;
 
     let r_iter = r0[..h]
         .chunks_exact(lanes)
@@ -207,10 +207,10 @@ pub(super) fn stockham_r4_half_native<S: Simd, const SECOND_HALF: bool, const IN
             ((w1c_s, w1s_s), (w2c_s, w2s_s)),
         ) in r_iter.zip(i_iter).zip(dr_iter.zip(di_iter)).zip(tw_iter)
         {
-            let c1 = S::f32s::from_slice(simd, w1c_s);
-            let s1 = S::f32s::from_slice(simd, w1s_s);
-            let c2_base = S::f32s::from_slice(simd, w2c_s);
-            let s2_base = S::f32s::from_slice(simd, w2s_s);
+            let c1 = I::F32::from_slice(isa, w1c_s);
+            let s1 = I::F32::from_slice(isa, w1s_s);
+            let c2_base = I::F32::from_slice(isa, w2c_s);
+            let s2_base = I::F32::from_slice(isa, w2s_s);
             let (c2, s2) = if !SECOND_HALF {
                 (c2_base, s2_base)
             } else {
@@ -219,14 +219,14 @@ pub(super) fn stockham_r4_half_native<S: Simd, const SECOND_HALF: bool, const IN
             let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
 
             let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-                S::f32s::from_slice(simd, r0_s),
-                S::f32s::from_slice(simd, i0_s),
-                S::f32s::from_slice(simd, r1_s),
-                S::f32s::from_slice(simd, i1_s),
-                S::f32s::from_slice(simd, r2_s),
-                S::f32s::from_slice(simd, i2_s),
-                S::f32s::from_slice(simd, r3_s),
-                S::f32s::from_slice(simd, i3_s),
+                I::F32::from_slice(isa, r0_s),
+                I::F32::from_slice(isa, i0_s),
+                I::F32::from_slice(isa, r1_s),
+                I::F32::from_slice(isa, i1_s),
+                I::F32::from_slice(isa, r2_s),
+                I::F32::from_slice(isa, i2_s),
+                I::F32::from_slice(isa, r3_s),
+                I::F32::from_slice(isa, i3_s),
                 c1,
                 s1,
                 c2,
@@ -257,8 +257,8 @@ pub(super) fn stockham_r4_half_native<S: Simd, const SECOND_HALF: bool, const IN
         ) in r_iter.zip(i_iter).zip(dr_iter.zip(di_iter)).enumerate()
         {
             let off = idx * lanes;
-            let (c1, s1) = load_w1_vec(simd, s, if !SECOND_HALF { off } else { h + off });
-            let (c2_base, s2_base) = load_w1_vec(simd, h, off);
+            let (c1, s1) = load_w1_vec(isa, s, if !SECOND_HALF { off } else { h + off });
+            let (c2_base, s2_base) = load_w1_vec(isa, h, off);
             let (c2, s2) = if !SECOND_HALF {
                 (c2_base, s2_base)
             } else {
@@ -267,14 +267,14 @@ pub(super) fn stockham_r4_half_native<S: Simd, const SECOND_HALF: bool, const IN
             let (c3, s3) = compute_w3_vec!(c1, s1, c2, s2);
 
             let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-                S::f32s::from_slice(simd, r0_s),
-                S::f32s::from_slice(simd, i0_s),
-                S::f32s::from_slice(simd, r1_s),
-                S::f32s::from_slice(simd, i1_s),
-                S::f32s::from_slice(simd, r2_s),
-                S::f32s::from_slice(simd, i2_s),
-                S::f32s::from_slice(simd, r3_s),
-                S::f32s::from_slice(simd, i3_s),
+                I::F32::from_slice(isa, r0_s),
+                I::F32::from_slice(isa, i0_s),
+                I::F32::from_slice(isa, r1_s),
+                I::F32::from_slice(isa, i1_s),
+                I::F32::from_slice(isa, r2_s),
+                I::F32::from_slice(isa, i2_s),
+                I::F32::from_slice(isa, r3_s),
+                I::F32::from_slice(isa, i3_s),
                 c1,
                 s1,
                 c2,

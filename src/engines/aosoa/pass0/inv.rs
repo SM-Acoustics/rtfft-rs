@@ -5,13 +5,13 @@
 
 use super::{st_4pkts, st_8pkts};
 use crate::engines::aosoa::vec::{AosoaVec, ld_pkt4, rows, rows_mut};
+use crate::simd::prelude::*;
 use crate::tables::FRAC_1_SQRT_2_F32;
-use fearless_simd::{Simd, f32x4, prelude::*};
 
 /// Pass 0 inverse Stockham Radix-4 on AoSoA-`W` `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn pass0_r4_aosoa_inv_half<S: Simd, const W: usize>(
-    simd: S,
+fn pass0_r4_aosoa_inv_half<I: Isa, const W: usize>(
+    isa: I,
     q0: &[f32],
     q1: &[f32],
     q2: &[f32],
@@ -28,10 +28,10 @@ fn pass0_r4_aosoa_inv_half<S: Simd, const W: usize>(
             .iter_mut()
             .enumerate()
         {
-            let (r0, i0) = ld_pkt4(simd, p0, h);
-            let (r1, i1) = ld_pkt4(simd, p1, h);
-            let (r2, i2) = ld_pkt4(simd, p2, h);
-            let (r3, i3) = ld_pkt4(simd, p3, h);
+            let (r0, i0) = ld_pkt4(isa, p0, h);
+            let (r1, i1) = ld_pkt4(isa, p1, h);
+            let (r2, i2) = ld_pkt4(isa, p2, h);
+            let (r3, i3) = ld_pkt4(isa, p3, h);
 
             let a0r = r0 + r2;
             let a0i = i0 + i2;
@@ -42,7 +42,7 @@ fn pass0_r4_aosoa_inv_half<S: Simd, const W: usize>(
             let a3r = r1 - r3;
             let a3i = i1 - i3;
 
-            st_4pkts::<S, W>(
+            st_4pkts::<I, W>(
                 [a0r + a2r, a1r - a3i, a0r - a2r, a1r + a3i],
                 [a0i + a2i, a1i + a3r, a0i - a2i, a1i - a3r],
                 out,
@@ -52,8 +52,8 @@ fn pass0_r4_aosoa_inv_half<S: Simd, const W: usize>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn stockham_r4_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: usize>(
-    simd: S,
+pub(crate) fn stockham_r4_pass0_aosoa_inv<I: Isa, V: AosoaVec<I, W>, const W: usize>(
+    isa: I,
     src_lo: &[f32],
     src_hi: &[f32],
     dst_lo: &mut [f32],
@@ -69,15 +69,15 @@ pub(crate) fn stockham_r4_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: u
     let (q2_a, q2_b) = q2s.split_at(hq2);
     let (q3_a, q3_b) = q3.split_at(hq2);
 
-    pass0_r4_aosoa_inv_half::<S, W>(simd, q0_a, q1_a, q2_a, q3_a, &mut dst_lo[..m]);
-    pass0_r4_aosoa_inv_half::<S, W>(simd, q0_b, q1_b, q2_b, q3_b, &mut dst_hi[..m]);
+    pass0_r4_aosoa_inv_half::<I, W>(isa, q0_a, q1_a, q2_a, q3_a, &mut dst_lo[..m]);
+    pass0_r4_aosoa_inv_half::<I, W>(isa, q0_b, q1_b, q2_b, q3_b, &mut dst_hi[..m]);
 }
 
 /// Pass 0 inverse Stockham Radix-8 on AoSoA-`W` `(src_lo, src_hi)` -> `(dst_lo, dst_hi)`.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
-    simd: S,
+fn pass0_r8_aosoa_inv_half<I: Isa, const W: usize>(
+    isa: I,
     s0: &[f32],
     s1: &[f32],
     s2: &[f32],
@@ -88,7 +88,7 @@ fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
     s7: &[f32],
     dst: &mut [f32],
 ) {
-    let c = f32x4::splat(simd, FRAC_1_SQRT_2_F32);
+    let c = I::F32x4::splat(isa, FRAC_1_SQRT_2_F32);
     for ((((p0, p1), (p2, p3)), ((p4, p5), (p6, p7))), out) in rows::<W, 2>(s0)
         .iter()
         .zip(rows::<W, 2>(s1).iter())
@@ -106,14 +106,14 @@ fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
             .enumerate()
         {
             // Even DFT-4 completes before the odd inputs are loaded (see `pass0_r8_time_half`).
-            let (r0, i0) = ld_pkt4(simd, p0, h);
-            let (r4, i4) = ld_pkt4(simd, p4, h);
+            let (r0, i0) = ld_pkt4(isa, p0, h);
+            let (r4, i4) = ld_pkt4(isa, p4, h);
             let a0r = r0 + r4;
             let a0i = i0 + i4;
             let a1r = r0 - r4;
             let a1i = i0 - i4;
-            let (r2, i2) = ld_pkt4(simd, p2, h);
-            let (r6, i6) = ld_pkt4(simd, p6, h);
+            let (r2, i2) = ld_pkt4(isa, p2, h);
+            let (r6, i6) = ld_pkt4(isa, p6, h);
             let a2r = r2 + r6;
             let a2i = i2 + i6;
             let a3r = r2 - r6;
@@ -127,14 +127,14 @@ fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
             let e3r = a1r + a3i;
             let e3i = a1i - a3r;
 
-            let (r1, i1) = ld_pkt4(simd, p1, h);
-            let (r5, i5) = ld_pkt4(simd, p5, h);
+            let (r1, i1) = ld_pkt4(isa, p1, h);
+            let (r5, i5) = ld_pkt4(isa, p5, h);
             let b0r = r1 + r5;
             let b0i = i1 + i5;
             let b1r = r1 - r5;
             let b1i = i1 - i5;
-            let (r3, i3) = ld_pkt4(simd, p3, h);
-            let (r7, i7) = ld_pkt4(simd, p7, h);
+            let (r3, i3) = ld_pkt4(isa, p3, h);
+            let (r7, i7) = ld_pkt4(isa, p7, h);
             let b2r = r3 + r7;
             let b2i = i3 + i7;
             let b3r = r3 - r7;
@@ -154,7 +154,7 @@ fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
             let t3r = (o3r + o3i) * c;
             let t3i = (o3r - o3i) * c;
 
-            st_8pkts::<S, W>(
+            st_8pkts::<I, W>(
                 [
                     e0r + o0r,
                     e1r + t1r,
@@ -182,8 +182,8 @@ fn pass0_r8_aosoa_inv_half<S: Simd, const W: usize>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn stockham_r8_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: usize>(
-    simd: S,
+pub(crate) fn stockham_r8_pass0_aosoa_inv<I: Isa, V: AosoaVec<I, W>, const W: usize>(
+    isa: I,
     src_lo: &[f32],
     src_hi: &[f32],
     dst_lo: &mut [f32],
@@ -200,7 +200,7 @@ pub(crate) fn stockham_r8_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: u
 
     if m == 32 {
         let mut tmp = [0.0f32; 64];
-        pass0_r8_aosoa_inv_half::<S, W>(simd, s0, s1, s2, s3, s4, s5, s6, s7, &mut tmp);
+        pass0_r8_aosoa_inv_half::<I, W>(isa, s0, s1, s2, s3, s4, s5, s6, s7, &mut tmp);
         dst_lo[..32].copy_from_slice(&tmp[..32]);
         dst_hi[..32].copy_from_slice(&tmp[32..64]);
         return;
@@ -216,8 +216,8 @@ pub(crate) fn stockham_r8_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: u
     let (s6_a, s6_b) = s6.split_at(hq2);
     let (s7_a, s7_b) = s7.split_at(hq2);
 
-    pass0_r8_aosoa_inv_half::<S, W>(
-        simd,
+    pass0_r8_aosoa_inv_half::<I, W>(
+        isa,
         s0_a,
         s1_a,
         s2_a,
@@ -228,8 +228,8 @@ pub(crate) fn stockham_r8_pass0_aosoa_inv<S: Simd, V: AosoaVec<S, W>, const W: u
         s7_a,
         &mut dst_lo[..m],
     );
-    pass0_r8_aosoa_inv_half::<S, W>(
-        simd,
+    pass0_r8_aosoa_inv_half::<I, W>(
+        isa,
         s0_b,
         s1_b,
         s2_b,

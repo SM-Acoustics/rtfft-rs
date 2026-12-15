@@ -7,8 +7,8 @@ use crate::backend::Backend;
 use crate::cfft::CfftF32Plan;
 use crate::error::FftError;
 use crate::mixed_radix::MixedCfftF32Plan;
+use crate::simd::prelude::*;
 use crate::transpose::{transpose_tiled_f32, transpose_tiled_f32_scalar};
-use fearless_simd::dispatch;
 
 #[inline]
 pub(super) fn check_buf(actual: usize, expected: usize) -> Result<(), FftError> {
@@ -90,8 +90,27 @@ pub(super) fn transpose_f32(
     if backend.is_scalar() {
         transpose_tiled_f32_scalar(src, dst, rows, cols);
     } else {
-        dispatch!(backend.level(), simd => {
-            transpose_tiled_f32(simd, src, dst, rows, cols);
+        backend.dispatch(TransposeF32Kernel {
+            src,
+            dst,
+            rows,
+            cols,
         });
+    }
+}
+
+/// L1d-tiled transpose on the dispatched instruction set.
+struct TransposeF32Kernel<'a> {
+    src: &'a [f32],
+    dst: &'a mut [f32],
+    rows: usize,
+    cols: usize,
+}
+
+impl Kernel for TransposeF32Kernel<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, isa: I) {
+        transpose_tiled_f32(isa, self.src, self.dst, self.rows, self.cols);
     }
 }

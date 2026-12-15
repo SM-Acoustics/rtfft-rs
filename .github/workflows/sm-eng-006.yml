@@ -20,7 +20,7 @@ jobs:
   feature-matrix:
     uses: SM-Acoustics/.github/.github/workflows/sm-rust-feature-matrix.yml@main
     with:
-      msrv: "1.89.0"
+      msrv: "1.93.0"
       feature_sets: '["", "f32", "f64", "q31", "q15", "f32,compact-fft-rom", "f32,avx2-wide", "f32,std"]'
 
   rt-and-numerics:

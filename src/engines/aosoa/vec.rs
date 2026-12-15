@@ -3,7 +3,7 @@
 
 //! AoSoA-`W` packet types, vector trait abstraction, row iterators, and butterfly macros.
 
-use fearless_simd::{Simd, f32x4, prelude::*};
+use crate::simd::prelude::*;
 
 /// Computes `W^3 = W^1 * W^2` with `fmls`-friendly FMA (zero `fneg` on NEON).
 macro_rules! compute_w3 {
@@ -96,7 +96,9 @@ pub(crate) fn rows_mut<const W: usize, const R: usize>(x: &mut [f32]) -> &mut [[
 /// `#[inline]`, not `#[cfg_attr(not(debug_assertions), inline(always))]`, so LLVM may outline them *without* the caller's
 /// `#[target_feature]` (seen on `x86_64-pc-windows-msvc`, LLVM 23: one `try_map` call + 8
 /// `split_f32x8` kernel calls per `s == 4` butterfly, +57..+91% on Zen 1).
-pub(crate) trait AosoaVec<S: Simd, const W: usize>: SimdFloat<S, Element = f32> {
+pub(crate) trait AosoaVec<I: Isa, const W: usize>:
+    FloatVec<I, Elem = f32, Array = [f32; W]>
+{
     /// `TW_R4_PKT` entry (or pair of entries) covering `W` consecutive twiddle indices
     /// (`()` under `compact-fft-rom`, which has no packed table).
     type Tw: 'static;
@@ -107,14 +109,14 @@ pub(crate) trait AosoaVec<S: Simd, const W: usize>: SimdFloat<S, Element = f32> 
 
     /// Loads `[c1, s1, c2, s2, c3, s3]` from one packed twiddle entry.
     #[cfg(not(feature = "compact-fft-rom"))]
-    fn ld_tw(simd: S, tw: &Self::Tw) -> [Self; 6];
+    fn ld_tw(isa: I, tw: &Self::Tw) -> [Self; 6];
 
     /// Loads `W` first-quadrant `(cos, sin)` of `W_{4*stage_s}^k` starting at `k`.
     #[cfg(feature = "compact-fft-rom")]
-    fn ld_w1(simd: S, stage_s: usize, k: usize) -> (Self, Self);
+    fn ld_w1(isa: I, stage_s: usize, k: usize) -> (Self, Self);
 
     /// Stores `(re, im)` as `W` interleaved complex samples.
-    fn st_interleave(re: Self, im: Self, dst: &mut [[f32; W]; 2]);
+    fn st_interleave(isa: I, re: Self, im: Self, dst: &mut [[f32; W]; 2]);
 
     /// `[a[1], .., a[W-1], b[0]]` (NEON `ext #4`).
     fn slide_next(self, b: Self) -> Self;
@@ -123,8 +125,8 @@ pub(crate) trait AosoaVec<S: Simd, const W: usize>: SimdFloat<S, Element = f32> 
     fn slide_prev(self, b: Self) -> Self;
 
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn ld_pkt(simd: S, p: &Pkt<W>) -> (Self, Self) {
-        (Self::from_slice(simd, &p[0]), Self::from_slice(simd, &p[1]))
+    fn ld_pkt(isa: I, p: &Pkt<W>) -> (Self, Self) {
+        (Self::from_slice(isa, &p[0]), Self::from_slice(isa, &p[1]))
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -136,26 +138,26 @@ pub(crate) trait AosoaVec<S: Simd, const W: usize>: SimdFloat<S, Element = f32> 
 
 /// Stores two 128-bit halves into one 8-float row (`vmovups xmm` + `vextractf128 m128`).
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn st2<S: Simd>(row: &mut [f32; 8], a: f32x4<S>, b: f32x4<S>) {
+pub(crate) fn st2<I: Isa>(row: &mut [f32; 8], a: I::F32x4, b: I::F32x4) {
     a.store_slice(&mut row[..4]);
     b.store_slice(&mut row[4..]);
 }
 
 /// Loads 4 interleaved complex samples as `(re, im)`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn ld_deinterleave<S: Simd>(simd: S, c: &[f32; 8]) -> (f32x4<S>, f32x4<S>) {
-    f32x4::from_slice(simd, &c[..4]).deinterleave(f32x4::from_slice(simd, &c[4..]))
+pub(crate) fn ld_deinterleave<I: Isa>(isa: I, c: &[f32; 8]) -> (I::F32x4, I::F32x4) {
+    I::F32x4::from_slice(isa, &c[..4]).deinterleave(I::F32x4::from_slice(isa, &c[4..]))
 }
 
 /// Loads lanes `4h..4h+4` of an AoSoA-`W` packet as `(re, im)`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn ld_pkt4<S: Simd, const W: usize>(
-    simd: S,
+pub(crate) fn ld_pkt4<I: Isa, const W: usize>(
+    isa: I,
     p: &Pkt<W>,
     h: usize,
-) -> (f32x4<S>, f32x4<S>) {
+) -> (I::F32x4, I::F32x4) {
     (
-        f32x4::from_slice(simd, &p[0][4 * h..4 * h + 4]),
-        f32x4::from_slice(simd, &p[1][4 * h..4 * h + 4]),
+        I::F32x4::from_slice(isa, &p[0][4 * h..4 * h + 4]),
+        I::F32x4::from_slice(isa, &p[1][4 * h..4 * h + 4]),
     )
 }

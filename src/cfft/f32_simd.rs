@@ -4,8 +4,8 @@
 //! SIMD direct split-complex power-of-two `f32` CFFT (`N = 2..=16384`) backed by `AoSoA-W`.
 
 use crate::engines::aosoa::{cfft_aosoa_f32, cfft_aosoa_f32_in_place};
+use crate::simd::prelude::*;
 use crate::tables::FRAC_1_SQRT_2_F32;
-use fearless_simd::{Simd, SimdBase};
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn cfft_2_f32(r0: f32, i0: f32, r1: f32, i1: f32, scale: f32) -> (f32, f32, f32, f32) {
@@ -19,10 +19,11 @@ fn cfft_2_f32(r0: f32, i0: f32, r1: f32, i1: f32, scale: f32) -> (f32, f32, f32,
 
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn cfft_4_f32<const INV: bool>(xr: [f32; 4], xi: [f32; 4], scale: f32) -> ([f32; 4], [f32; 4]) {
-    let (x0r, x0i) = (xr[0] * scale, xi[0] * scale);
-    let (x1r, x1i) = (xr[1] * scale, xi[1] * scale);
-    let (x2r, x2i) = (xr[2] * scale, xi[2] * scale);
-    let (x3r, x3i) = (xr[3] * scale, xi[3] * scale);
+    let ([r0, r1, r2, r3], [i0, i1, i2, i3]) = (xr, xi);
+    let (x0r, x0i) = (r0 * scale, i0 * scale);
+    let (x1r, x1i) = (r1 * scale, i1 * scale);
+    let (x2r, x2i) = (r2 * scale, i2 * scale);
+    let (x3r, x3i) = (r3 * scale, i3 * scale);
     let (a0r, a0i) = (x0r + x2r, x0i + x2i);
     let (a1r, a1i) = (x0r - x2r, x0i - x2i);
     let (a2r, a2i) = (x1r + x3r, x1i + x3i);
@@ -41,17 +42,11 @@ fn cfft_4_f32<const INV: bool>(xr: [f32; 4], xi: [f32; 4], scale: f32) -> ([f32;
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn cfft_8_f32<const INV: bool>(in_re: &[f32], in_im: &[f32], scale: f32) -> ([f32; 8], [f32; 8]) {
-    let (er, ei) = cfft_4_f32::<INV>(
-        [in_re[0], in_re[2], in_re[4], in_re[6]],
-        [in_im[0], in_im[2], in_im[4], in_im[6]],
-        scale,
-    );
-    let (or, oi) = cfft_4_f32::<INV>(
-        [in_re[1], in_re[3], in_re[5], in_re[7]],
-        [in_im[1], in_im[3], in_im[5], in_im[7]],
-        scale,
-    );
+fn cfft_8_f32<const INV: bool>(xr: [f32; 8], xi: [f32; 8], scale: f32) -> ([f32; 8], [f32; 8]) {
+    let [r0, r1, r2, r3, r4, r5, r6, r7] = xr;
+    let [i0, i1, i2, i3, i4, i5, i6, i7] = xi;
+    let (er, ei) = cfft_4_f32::<INV>([r0, r2, r4, r6], [i0, i2, i4, i6], scale);
+    let (or, oi) = cfft_4_f32::<INV>([r1, r3, r5, r7], [i1, i3, i5, i7], scale);
     let c = FRAC_1_SQRT_2_F32;
     let (t1r, t1i, t2r, t2i, t3r, t3i) = if INV {
         (
@@ -96,17 +91,63 @@ fn cfft_8_f32<const INV: bool>(in_re: &[f32], in_im: &[f32], scale: f32) -> ([f3
     )
 }
 
+/// Size-2 CFFT on split planes.
 #[cfg_attr(not(debug_assertions), inline(always))]
-const fn use_w8_cfft<S: Simd>(n: usize) -> bool {
-    cfg!(any(target_arch = "x86", target_arch = "x86_64")) && S::f32s::LEN >= 16 && n >= 64
+fn cfft_2x([r0, r1]: [f32; 2], [i0, i1]: [f32; 2], scale: f32) -> ([f32; 2], [f32; 2]) {
+    let (y0r, y0i, y1r, y1i) = cfft_2_f32(r0, i0, r1, i1, scale);
+    ([y0r, y1r], [y0i, y1i])
+}
+
+/// Applies the fixed-size kernel `f` to the leading `N` samples; shorter buffers are left as they
+/// are (the plans reject them before any kernel runs).
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn small<const N: usize>(
+    in_re: &[f32],
+    in_im: &[f32],
+    out_re: &mut [f32],
+    out_im: &mut [f32],
+    f: impl FnOnce([f32; N], [f32; N]) -> ([f32; N], [f32; N]),
+) {
+    if let (Some(xr), Some(xi), Some(yr), Some(yi)) = (
+        in_re.first_chunk::<N>(),
+        in_im.first_chunk::<N>(),
+        out_re.first_chunk_mut::<N>(),
+        out_im.first_chunk_mut::<N>(),
+    ) {
+        (*yr, *yi) = f(*xr, *xi);
+    }
+}
+
+/// In-place [`small`].
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn small_in_place<const N: usize>(
+    re: &mut [f32],
+    im: &mut [f32],
+    f: impl FnOnce([f32; N], [f32; N]) -> ([f32; N], [f32; N]),
+) {
+    if let (Some(xr), Some(xi)) = (re.first_chunk_mut::<N>(), im.first_chunk_mut::<N>()) {
+        (*xr, *xi) = f(*xr, *xi);
+    }
+}
+
+/// Splits `scratch` into the two `n`-sample halves of the AoSoA ping-pong buffer.
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn scratch_halves(scratch: &mut [f32], n: usize) -> Option<(&mut [f32], &mut [f32])> {
+    let (lo, rest) = scratch.split_at_mut_checked(n)?;
+    Some((lo, rest.get_mut(..n)?))
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+const fn use_w8_cfft<I: Isa>(n: usize) -> bool {
+    cfg!(any(target_arch = "x86", target_arch = "x86_64")) && I::F32::LANES >= 16 && n >= 64
 }
 
 /// Executes a direct split-complex power-of-two CFFT (`2 <= n <= 16384`) using `AoSoA-W` Stockham.
 /// `scratch.len() >= 2 * n`.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn cfft_direct_f32_simd<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn cfft_direct_f32_simd<I: Isa, const INV: bool>(
+    isa: I,
     in_re: &[f32],
     in_im: &[f32],
     out_re: &mut [f32],
@@ -116,32 +157,20 @@ pub(crate) fn cfft_direct_f32_simd<S: Simd, const INV: bool>(
 ) {
     let scale = if INV { 1.0f32 / (n as f32) } else { 1.0f32 };
     match n {
-        2 => {
-            let (y0r, y0i, y1r, y1i) = cfft_2_f32(in_re[0], in_im[0], in_re[1], in_im[1], scale);
-            out_re[0] = y0r;
-            out_im[0] = y0i;
-            out_re[1] = y1r;
-            out_im[1] = y1i;
-        }
-        4 => {
-            let (yr, yi) = cfft_4_f32::<INV>(
-                [in_re[0], in_re[1], in_re[2], in_re[3]],
-                [in_im[0], in_im[1], in_im[2], in_im[3]],
-                scale,
-            );
-            out_re[..4].copy_from_slice(&yr);
-            out_im[..4].copy_from_slice(&yi);
-        }
-        8 => {
-            let (yr, yi) = cfft_8_f32::<INV>(in_re, in_im, scale);
-            out_re[..8].copy_from_slice(&yr);
-            out_im[..8].copy_from_slice(&yi);
-        }
+        2 => small(in_re, in_im, out_re, out_im, |x, y| cfft_2x(x, y, scale)),
+        4 => small(in_re, in_im, out_re, out_im, |x, y| {
+            cfft_4_f32::<INV>(x, y, scale)
+        }),
+        8 => small(in_re, in_im, out_re, out_im, |x, y| {
+            cfft_8_f32::<INV>(x, y, scale)
+        }),
         _ => {
-            let (sc_lo, sc_hi) = scratch[..2 * n].split_at_mut(n);
-            cfft_aosoa_f32::<S, INV, INV>(
-                simd,
-                use_w8_cfft::<S>(n),
+            let Some((sc_lo, sc_hi)) = scratch_halves(scratch, n) else {
+                return;
+            };
+            cfft_aosoa_f32::<I, INV, INV>(
+                isa,
+                use_w8_cfft::<I>(n),
                 in_re,
                 in_im,
                 out_re,
@@ -158,8 +187,8 @@ pub(crate) fn cfft_direct_f32_simd<S: Simd, const INV: bool>(
 /// Executes an in-place direct split-complex power-of-two CFFT (`2 <= n <= 16384`) using `AoSoA-W`
 /// Stockham. `scratch.len() >= 2 * n`.
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn cfft_direct_f32_in_place_simd<S: Simd, const INV: bool>(
-    simd: S,
+pub(crate) fn cfft_direct_f32_in_place_simd<I: Isa, const INV: bool>(
+    isa: I,
     re: &mut [f32],
     im: &mut [f32],
     scratch: &mut [f32],
@@ -167,32 +196,16 @@ pub(crate) fn cfft_direct_f32_in_place_simd<S: Simd, const INV: bool>(
 ) {
     let scale = if INV { 1.0f32 / (n as f32) } else { 1.0f32 };
     match n {
-        2 => {
-            let (y0r, y0i, y1r, y1i) = cfft_2_f32(re[0], im[0], re[1], im[1], scale);
-            re[0] = y0r;
-            im[0] = y0i;
-            re[1] = y1r;
-            im[1] = y1i;
-        }
-        4 => {
-            let (yr, yi) = cfft_4_f32::<INV>(
-                [re[0], re[1], re[2], re[3]],
-                [im[0], im[1], im[2], im[3]],
-                scale,
-            );
-            re[..4].copy_from_slice(&yr);
-            im[..4].copy_from_slice(&yi);
-        }
-        8 => {
-            let (yr, yi) = cfft_8_f32::<INV>(re, im, scale);
-            re[..8].copy_from_slice(&yr);
-            im[..8].copy_from_slice(&yi);
-        }
+        2 => small_in_place(re, im, |x, y| cfft_2x(x, y, scale)),
+        4 => small_in_place(re, im, |x, y| cfft_4_f32::<INV>(x, y, scale)),
+        8 => small_in_place(re, im, |x, y| cfft_8_f32::<INV>(x, y, scale)),
         _ => {
-            let (sc_lo, sc_hi) = scratch[..2 * n].split_at_mut(n);
-            cfft_aosoa_f32_in_place::<S, INV, INV>(
-                simd,
-                use_w8_cfft::<S>(n),
+            let Some((sc_lo, sc_hi)) = scratch_halves(scratch, n) else {
+                return;
+            };
+            cfft_aosoa_f32_in_place::<I, INV, INV>(
+                isa,
+                use_w8_cfft::<I>(n),
                 re,
                 im,
                 sc_lo,

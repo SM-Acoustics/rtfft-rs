@@ -7,11 +7,9 @@
 //!   `AVX512_AOSOA8_MIN_M`, plus `auto()` (which switches between them).
 
 #[cfg(target_arch = "x86_64")]
-use fearless_simd::{Level, Simd, dispatch};
-#[cfg(target_arch = "x86_64")]
 use rtfft::__internal_bench::{
-    aosoa4_forward, aosoa4_inverse, aosoa8_forward, aosoa8_inverse, soa_wide_forward,
-    soa_wide_inverse,
+    CoreBackend, Isa, Kernel, aosoa4_forward, aosoa4_inverse, aosoa8_forward, aosoa8_inverse,
+    soa_wide_forward, soa_wide_inverse,
 };
 #[cfg(target_arch = "x86_64")]
 use rtfft::{Backend, FftSize, RtFftPlan};
@@ -37,7 +35,7 @@ fn main() {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        let Some(tok) = Level::try_detect().and_then(|l| l.as_avx2()) else {
+        let Ok(avx2) = CoreBackend::try_avx2() else {
             println!("AVX2 unavailable: skipped");
             return;
         };
@@ -54,13 +52,13 @@ fn main() {
         let rounds = 21;
         let v = vec![(0.0f64, 0.0f64); rounds];
         let mut t = vec![[v.clone(), v.clone(), v.clone()]; 9];
-        dispatch!(Level::Avx2(tok), simd => bench_rounds::<_, false>(simd, &mut t));
+        avx2.dispatch(BenchRounds::<false> { t: &mut t });
         let best = Backend::auto().name();
         println!("CPU: {cpu}; AoSoA-4/8 at Avx2 (forced), auto() = {best}; {rounds} rounds");
         print_table("AoSoA-4", &t, rounds);
-        if let Some(tok) = Level::try_detect().and_then(|l| l.as_avx512()) {
+        if let Ok(avx512) = CoreBackend::try_avx512() {
             let mut t = vec![[v.clone(), v.clone(), v]; 9];
-            dispatch!(Level::Avx512(tok), simd => bench_rounds::<_, true>(simd, &mut t));
+            avx512.dispatch(BenchRounds::<true> { t: &mut t });
             println!("\nCPU: {cpu}; wide SoA vs AoSoA-8 at Avx512 (forced); {rounds} rounds");
             print_table("SoA-16", &t, rounds);
         }
@@ -101,11 +99,25 @@ fn print_table(base: &str, t: &[[Vec<(f64, f64)>; 3]], rounds: usize) {
     }
 }
 
+/// Timing table filled on the dispatched instruction set: slot 0 is AoSoA-4 (`SOA_BASE = false`)
+/// or wide SoA (`SOA_BASE = true`), slot 1 AoSoA-8, slot 2 `auto()`.
+#[cfg(target_arch = "x86_64")]
+struct BenchRounds<'a, const SOA_BASE: bool> {
+    t: &'a mut [[Vec<(f64, f64)>; 3]],
+}
+
+#[cfg(target_arch = "x86_64")]
+impl<const SOA_BASE: bool> Kernel for BenchRounds<'_, SOA_BASE> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, simd: I) {
+        bench_rounds::<I, SOA_BASE>(simd, self.t);
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-/// Slot 0 is AoSoA-4 (`SOA_BASE = false`) or wide SoA (`SOA_BASE = true`), slot 1 AoSoA-8, slot 2
-/// `auto()`.
-fn bench_rounds<S: Simd, const SOA_BASE: bool>(simd: S, t: &mut [[Vec<(f64, f64)>; 3]]) {
+fn bench_rounds<I: Isa, const SOA_BASE: bool>(simd: I, t: &mut [[Vec<(f64, f64)>; 3]]) {
     let auto = Backend::auto();
     macro_rules! median_ns {
         ($calls:expr, $body:expr) => {{

@@ -11,8 +11,8 @@ pub(super) use final_inv::stockham_r4_final_inv_interleave_simd;
 
 use crate::arch_policy::soa_tile_kb4;
 use crate::engines::scalar::stockham_r4_stage_scalar;
+use crate::simd::prelude::*;
 use crate::tables::load_w1_f32x8;
-use fearless_simd::{Simd, f32x8, prelude::*};
 use general::{stockham_r4_half_native, stockham_r4_tiled4_const_simd};
 use small::{stockham_r4_s4_simd, stockham_r4_s8_simd};
 
@@ -95,8 +95,8 @@ pub(super) use radix4_butterfly_vec;
 /// General SIMD Stockham Radix-4 stage (`s >= 4`) writing split-complex `(dst_re, dst_im)`.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
-    simd: S,
+pub(super) fn stockham_r4_stage_simd<I: Isa, const INVERSE: bool>(
+    isa: I,
     src_re: &[f32],
     src_im: &[f32],
     dst_re: &mut [f32],
@@ -105,15 +105,15 @@ pub(super) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
     s: usize,
 ) {
     if s == 4 {
-        stockham_r4_s4_simd::<S, INVERSE>(simd, src_re, src_im, dst_re, dst_im, m);
+        stockham_r4_s4_simd::<I, INVERSE>(isa, src_re, src_im, dst_re, dst_im, m);
         return;
     }
     if s == 8 {
-        stockham_r4_s8_simd::<S, INVERSE>(simd, src_re, src_im, dst_re, dst_im, m);
+        stockham_r4_s8_simd::<I, INVERSE>(isa, src_re, src_im, dst_re, dst_im, m);
         return;
     }
 
-    let lanes = S::f32s::LEN;
+    let lanes = I::F32::LANES;
     let h = s / 2;
     let q = m / (4 * s);
     let qs = m / 4;
@@ -127,9 +127,9 @@ pub(super) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
         let (si2, si3) = rest.split_at(qs);
 
         // Handles `s == 16` on 16-lane (AVX-512) targets via `f32x8` without scalar fallback.
-        let (c1_lo, s1_lo) = load_w1_f32x8(simd, 16, 0);
-        let (c1_hi, s1_hi) = load_w1_f32x8(simd, 16, 8);
-        let (c2_lo, s2_lo) = load_w1_f32x8(simd, 8, 0);
+        let (c1_lo, s1_lo) = load_w1_f32x8(isa, 16, 0);
+        let (c1_hi, s1_hi) = load_w1_f32x8(isa, 16, 8);
+        let (c2_lo, s2_lo) = load_w1_f32x8(isa, 8, 0);
         let (c2_hi, s2_hi) = (-s2_lo, c2_lo);
         let (c3_lo, s3_lo) = compute_w3_vec!(c1_lo, s1_lo, c2_lo, s2_lo);
         let (c3_hi, s3_hi) = compute_w3_vec!(c1_hi, s1_hi, c2_hi, s2_hi);
@@ -165,14 +165,14 @@ pub(super) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
             )
         {
             let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-                f32x8::from_slice(simd, &r0_k[..8]),
-                f32x8::from_slice(simd, &i0_k[..8]),
-                f32x8::from_slice(simd, &r1_k[..8]),
-                f32x8::from_slice(simd, &i1_k[..8]),
-                f32x8::from_slice(simd, &r2_k[..8]),
-                f32x8::from_slice(simd, &i2_k[..8]),
-                f32x8::from_slice(simd, &r3_k[..8]),
-                f32x8::from_slice(simd, &i3_k[..8]),
+                I::F32x8::from_slice(isa, &r0_k[..8]),
+                I::F32x8::from_slice(isa, &i0_k[..8]),
+                I::F32x8::from_slice(isa, &r1_k[..8]),
+                I::F32x8::from_slice(isa, &i1_k[..8]),
+                I::F32x8::from_slice(isa, &r2_k[..8]),
+                I::F32x8::from_slice(isa, &i2_k[..8]),
+                I::F32x8::from_slice(isa, &r3_k[..8]),
+                I::F32x8::from_slice(isa, &i3_k[..8]),
                 c1_lo,
                 s1_lo,
                 c2_lo,
@@ -191,14 +191,14 @@ pub(super) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
             y3i.store_slice(&mut di_k[48..56]);
 
             let (y0r, y0i, y1r, y1i, y2r, y2i, y3r, y3i) = radix4_butterfly_vec!(
-                f32x8::from_slice(simd, &r0_k[8..16]),
-                f32x8::from_slice(simd, &i0_k[8..16]),
-                f32x8::from_slice(simd, &r1_k[8..16]),
-                f32x8::from_slice(simd, &i1_k[8..16]),
-                f32x8::from_slice(simd, &r2_k[8..16]),
-                f32x8::from_slice(simd, &i2_k[8..16]),
-                f32x8::from_slice(simd, &r3_k[8..16]),
-                f32x8::from_slice(simd, &i3_k[8..16]),
+                I::F32x8::from_slice(isa, &r0_k[8..16]),
+                I::F32x8::from_slice(isa, &i0_k[8..16]),
+                I::F32x8::from_slice(isa, &r1_k[8..16]),
+                I::F32x8::from_slice(isa, &i1_k[8..16]),
+                I::F32x8::from_slice(isa, &r2_k[8..16]),
+                I::F32x8::from_slice(isa, &i2_k[8..16]),
+                I::F32x8::from_slice(isa, &r3_k[8..16]),
+                I::F32x8::from_slice(isa, &i3_k[8..16]),
                 c1_hi,
                 s1_hi,
                 c2_hi,
@@ -228,20 +228,20 @@ pub(super) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
     if q >= 4 && tile_kb4 {
         match s {
             16 => {
-                stockham_r4_tiled4_const_simd::<S, 16, INVERSE>(
-                    simd, src_re, src_im, dst_re, dst_im, m,
+                stockham_r4_tiled4_const_simd::<I, 16, INVERSE>(
+                    isa, src_re, src_im, dst_re, dst_im, m,
                 );
                 return;
             }
             32 => {
-                stockham_r4_tiled4_const_simd::<S, 32, INVERSE>(
-                    simd, src_re, src_im, dst_re, dst_im, m,
+                stockham_r4_tiled4_const_simd::<I, 32, INVERSE>(
+                    isa, src_re, src_im, dst_re, dst_im, m,
                 );
                 return;
             }
             64 => {
-                stockham_r4_tiled4_const_simd::<S, 64, INVERSE>(
-                    simd, src_re, src_im, dst_re, dst_im, m,
+                stockham_r4_tiled4_const_simd::<I, 64, INVERSE>(
+                    isa, src_re, src_im, dst_re, dst_im, m,
                 );
                 return;
             }
@@ -278,8 +278,8 @@ pub(super) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
         let (di1, rest) = rest.split_at_mut(s);
         let (di2, di3) = rest.split_at_mut(s);
 
-        stockham_r4_half_native::<S, false, INVERSE>(
-            simd,
+        stockham_r4_half_native::<I, false, INVERSE>(
+            isa,
             &r0_k[..h],
             &r1_k[..h],
             &r2_k[..h],
@@ -299,8 +299,8 @@ pub(super) fn stockham_r4_stage_simd<S: Simd, const INVERSE: bool>(
             s,
             h,
         );
-        stockham_r4_half_native::<S, true, INVERSE>(
-            simd,
+        stockham_r4_half_native::<I, true, INVERSE>(
+            isa,
             &r0_k[h..s],
             &r1_k[h..s],
             &r2_k[h..s],
